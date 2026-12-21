@@ -1,0 +1,128 @@
+// Package config reads harness/checks, the one file where a project tells istack what to run.
+package config
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Path is where the file lives, from the root of the project.
+const Path = "harness/checks"
+
+// The newest rules level this build knows. A rule that could fail a project that passes today
+// only ever ships as a new level, so updating istack never turns a project red.
+const maxLevel = 1
+
+const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>" or "screens: <path>"`
+
+// Check is one command a merge needs to pass.
+type Check struct {
+	Name    string
+	Command string
+}
+
+// Config is harness/checks, parsed.
+type Config struct {
+	Level   int
+	Checks  []Check
+	Format  string
+	Screens []string
+}
+
+var blank = regexp.MustCompile(`\{\{[A-Z_]+\}\}`)
+
+// Blanks returns the {{BLANKS}} the template left in text for setup to fill.
+func Blanks(text string) []string {
+	return blank.FindAllString(text, -1)
+}
+
+// Has reports whether a check with this name is listed.
+func (c Config) Has(name string) bool {
+	return slices.ContainsFunc(c.Checks, func(check Check) bool { return check.Name == name })
+}
+
+// Load reads the harness/checks of the project at root.
+func Load(root string) (Config, error) {
+	file, err := os.Open(filepath.Join(root, filepath.FromSlash(Path)))
+	if errors.Is(err, os.ErrNotExist) {
+		return Config{}, fmt.Errorf("%s is missing", Path)
+	}
+	if err != nil {
+		return Config{}, err
+	}
+	defer file.Close()
+
+	return Parse(file)
+}
+
+// Parse reads the contents of a harness/checks file.
+func Parse(r io.Reader) (Config, error) {
+	var cfg Config
+	lines := bufio.NewScanner(r)
+	for number := 1; lines.Scan(); number++ {
+		line := strings.TrimSpace(lines.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if err := cfg.add(line); err != nil {
+			return Config{}, fmt.Errorf("%s line %d: %w", Path, number, err)
+		}
+	}
+	if err := lines.Err(); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", Path, err)
+	}
+	if cfg.Level == 0 {
+		return Config{}, fmt.Errorf(`%s has no "istack: <level>" line. Add "istack: %d"`, Path, maxLevel)
+	}
+	return cfg, nil
+}
+
+func (c *Config) add(line string) error {
+	key, value, found := strings.Cut(line, ":")
+	key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+	if !found || value == "" {
+		return errors.New(expected)
+	}
+	switch words := strings.Fields(key); {
+	case key == "istack":
+		return c.setLevel(value)
+	case key == "format":
+		if c.Format != "" {
+			return errors.New(`a second "format:" line`)
+		}
+		c.Format = value
+	case key == "screens":
+		c.Screens = append(c.Screens, value)
+	case len(words) > 1 && words[0] == "check":
+		name := strings.Join(words[1:], " ")
+		if c.Has(name) {
+			return fmt.Errorf("a second check named %q", name)
+		}
+		c.Checks = append(c.Checks, Check{Name: name, Command: value})
+	default:
+		return errors.New(expected)
+	}
+	return nil
+}
+
+func (c *Config) setLevel(value string) error {
+	level, err := strconv.Atoi(value)
+	switch {
+	case err != nil || level < 1:
+		return fmt.Errorf(`"istack: %s" is not a level. Write "istack: %d"`, value, maxLevel)
+	case c.Level != 0:
+		return errors.New(`a second "istack:" line`)
+	case level > maxLevel:
+		return fmt.Errorf("this project needs istack level %d and this istack knows up to %d. Install a newer one: https://github.com/irakli941/istack-cli#install", level, maxLevel)
+	}
+	c.Level = level
+	return nil
+}

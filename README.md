@@ -1,0 +1,159 @@
+# istack-cli
+
+`istack` is the program behind [istack](https://github.com/irakli941/istack), a GitHub template for Claude Code projects. It runs a project's checks before a merge, keeps `docs/` true, and proves the project's guards still work.
+
+It is one file with no runtime and no dependencies. It runs the same on macOS and Linux, for a project in any language.
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/irakli941/istack-cli/main/install.sh | sh
+```
+
+The installer downloads the build for your machine from the [latest release](https://github.com/irakli941/istack-cli/releases/latest), checks it against the release's checksums, and puts it in `/usr/local/bin` or `~/.local/bin`. You don't need Go. Run it again to update.
+
+If you have Go 1.26 or later, this works too:
+
+```sh
+go install github.com/irakli941/istack-cli/cmd/istack@latest
+```
+
+On Windows, install it inside WSL.
+
+Each release archive carries a build attestation. To check that an archive was built by this repository's release workflow:
+
+```sh
+gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `istack check` | Runs every check in `harness/checks`, in order, and stops at the first failure. It ends with a summary to paste into the pull request. |
+| `istack check --pr <n>` | Does the same, then fails a pull request that changes a listed screen unless its body shows a screenshot or has a line `No screenshots:` with the reason. It reads the pull request with `gh`. |
+| `istack docs` | Finds broken links, orphan pages, stale pages, and pages that disagree about a feature's status. |
+| `istack doctor` | Tries the project's guards: the pre-push hook, the setting that makes git run it, and the Claude Code deny list. |
+| `istack format-edited` | Formats the file Claude Code just wrote. Claude Code calls it from a `PostToolUse` hook. |
+| `istack record <check> <reason>` | Logs something a hook refused. The pre-push hook calls it after it has refused a push to `main`. |
+| `istack version` | Prints the version. |
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Everything passed. |
+| 1 | A check failed, or `docs` or `doctor` found a problem. |
+| 2 | `istack` could not do its job: a wrong command, a wrong `harness/checks`, or a tool it needs failed. |
+| 130 | You pressed Ctrl-C. |
+
+## `harness/checks`
+
+A project lists what a merge needs in one file, `harness/checks`:
+
+```
+istack: 1
+
+check docs: istack docs
+check harness: istack doctor
+check lint: golangci-lint run
+check test: go test ./...
+
+format: gofmt -w
+screens: app/routes
+```
+
+- `istack: 1` is the rules level the project was written for. See [Updates never fail a passing project](#updates-never-fail-a-passing-project).
+- `check <name>: <command>` is one check. The command is any shell command and runs from the root of the project. A project must have a check named `lint` and a check named `test`.
+- `format: <command>` is the formatter. `istack format-edited` runs it with the edited file as its last argument. It formats files of the project the session is in, its worktrees included, and never runs another repository's formatter.
+- `screens: <path>` is a file or folder that people see. `istack check --pr` looks at changes under it.
+
+`istack check` skips a command that still holds a `{{BLANK}}` from the template and says so in the summary.
+
+At most two `istack check` runs go at once on one machine. A third run waits. Each run holds a local port, 24391 or 24392, until it ends. Set `ISTACK_PLACES` to a list of ports, such as `ISTACK_PLACES=24393`, to change the limit.
+
+## What `istack docs` checks
+
+A page is a Markdown file under `docs/` or `.claude/skills/`, or `CLAUDE.md`, or `README.md`.
+
+- A link to a file or a heading that doesn't exist.
+- A file path in backticks, such as `` `docs/hot.md` ``, or a file imported with `@`, that doesn't exist.
+- A page under `docs/` that no index links to. An index is `docs/README.md` or the `README.md` of a folder under `docs/`. A spec must be linked from `docs/product.md`.
+- A feature whose status in `docs/product.md` disagrees with the `Status:` line of its spec.
+- A decision record whose status disagrees with the index in `docs/adr/README.md`, or two records with one number.
+- A decision log entry without a date.
+- A page in `docs/research/` or `docs/platforms/` without a `Checked:` date. After 180 days the date is a warning.
+- A `CLAUDE.md` over 10,000 characters, or a `docs/hot.md` over 3,000 characters or more than 14 days behind the newest commit.
+- A `{{BLANK}}` left from the template after setup.
+
+Problems fail the check. Warnings don't, because time passing must not block an unrelated change.
+
+## What `istack doctor` checks
+
+- `.githooks/pre-push` refuses a push to `main` and a push that deletes it, and lets a push to a branch named `main-menu` through. The hook decides in plain `sh`, so it refuses on a machine without `istack` too.
+- `core.hooksPath` is `.githooks`, so git runs that hook.
+- A `SessionStart` hook in `.claude/settings.json` sets `core.hooksPath`, so a fresh clone gets the hook in its first session.
+- The deny list in `.claude/settings.json` holds these ten rules, word for word:
+
+```
+Bash(git * --no-verify*)
+Bash(git push --force*)
+Bash(git push * --force*)
+Bash(git push -f*)
+Bash(git push * -f*)
+Bash(git push * main)
+Bash(git push * main *)
+Bash(git push *:main*)
+Bash(rm -rf *)
+Bash(rm -fr *)
+```
+
+## The event log
+
+`istack` keeps a log of what it checked on this machine, for a menu bar status, a notification or a report to read. It is one file for every project: `~/.local/state/istack/events.jsonl`, or `$XDG_STATE_HOME/istack/events.jsonl`, or the file `ISTACK_EVENTS` names with its full path.
+
+Each line is one JSON object:
+
+```json
+{"time":"2027-01-10T14:30:05Z","run":"mk3x9f2a-4711","project":"/Users/you/my-app","command":"check","check":"lint","result":"fail","reason":"exit status 1"}
+```
+
+| Field | Holds |
+|---|---|
+| `time` | When the check ended, in UTC. |
+| `run` | The same on every line of one run. An `istack docs` that `istack check` starts writes under the check's run. |
+| `project` | The root of the checkout. A worktree has its own. |
+| `command` | The command that wrote the line: `check`, `docs`, `doctor` or `record`. |
+| `check` | The check's name in `harness/checks`, or `screens` for the screenshot rule. On a `docs` or `doctor` line, the command again. On a `record` line, what the hook guards, such as `push`. Missing on the line that closes a run. |
+| `result` | `pass` or `fail`. |
+| `reason` | On a `fail` line, why. |
+
+- `istack check` writes a line for each check it ran, passed or failed. It closes the run with a line that has no `check`: the result of the whole run. A run that Ctrl-C or an error stopped has no such line. The newest closing line of a project is its status.
+- `istack docs` and `istack doctor` write a `fail` line for each problem, with the problem as the reason, and one `pass` line when they find none.
+- The pre-push hook writes a `fail` line, through `istack record`, for each push to `main` it refuses.
+- Lines are only added. Past 1 MiB the file becomes `events.jsonl.1` and a new one starts. `events.jsonl.lock` beside it keeps two runs from doing that at once.
+- The log holds verdicts and findings, never a command's output. Only you can read it.
+
+A reader should skip fields it doesn't know, because later versions may add some.
+
+## Updates never fail a passing project
+
+`harness/checks` starts with `istack: 1`. A rule that could fail a project that passes today ships as a new level, and a project moves to it by changing that line. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
+
+## Why Go
+
+A skill is an instruction, and Claude can skip an instruction. So the checks are a real program that says no before a merge. Go builds it as one static file per platform: it works for a project in any language, needs nothing else installed, and behaves the same on every machine. The module has no dependencies, so `istack` is all there is to read.
+
+## Develop
+
+```sh
+go test -race ./...
+golangci-lint run
+shellcheck install.sh internal/cli/testdata/pre-push
+```
+
+The tests make their own git repositories in temporary folders and need `git` on the `PATH`.
+
+A release is a tag: `git tag v0.2.0 && git push origin v0.2.0`. The [release workflow](.github/workflows/release.yml) builds, attests and publishes it.
+
+## License
+
+[MIT](LICENSE)

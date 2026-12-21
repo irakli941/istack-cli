@@ -1,0 +1,22 @@
+#!/bin/sh
+# main only changes through a pull request: a push that would create, move, overwrite or delete
+# it stops here. GitHub's free plan has no branch protection for a private repository, so this
+# hook stands in for it. Every Claude Code session and every `istack check` switches it on.
+#
+# The decision is plain sh and needs no other program, so it works before istack is installed
+# and a missing program can't switch it off. `istack doctor` tries it.
+#
+# git writes one line per ref: "<local ref> <local sha> <remote ref> <remote sha>". The local
+# ref can hold spaces ("main@{1 day ago}"), so match the remote ref in the whole line instead
+# of counting fields.
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    *" refs/heads/main "*)
+      echo "Refused: main only changes through a pull request (CLAUDE.md)." >&2
+      echo "Push your own branch, open a PR, then: gh pr merge <n> --merge" >&2
+      # For the log only, and in the background: the push is refused whatever istack does.
+      { command -v istack && istack record push "push to main"; } >/dev/null 2>&1 &
+      exit 1
+      ;;
+  esac
+done

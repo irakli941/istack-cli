@@ -1,0 +1,176 @@
+// Package cli is the istack command line: it reads the arguments, runs one command and turns
+// the result into an exit code.
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+
+	checks "github.com/irakli941/istack-cli/internal/check"
+	"github.com/irakli941/istack-cli/internal/config"
+	"github.com/irakli941/istack-cli/internal/docs"
+	"github.com/irakli941/istack-cli/internal/doctor"
+	"github.com/irakli941/istack-cli/internal/events"
+	"github.com/irakli941/istack-cli/internal/format"
+	"github.com/irakli941/istack-cli/internal/git"
+)
+
+// Exit codes.
+const (
+	OK          = 0
+	Failed      = 1 // a check failed, or docs or doctor found a problem
+	Error       = 2 // istack could not do its job: a wrong command, a wrong harness/checks, a tool that failed
+	Interrupted = 130
+)
+
+const usage = `Usage: istack <command>
+
+  check [--pr <number>]   Run every check a merge needs. Paste its summary into the pull request.
+  docs                    Find broken links, orphan pages, stale pages and status contradictions in docs/.
+  doctor                  Prove this project's guards still work: the pre-push hook and the deny list.
+  format-edited           Format the file Claude Code just wrote. For its PostToolUse hook.
+  record <check> <reason> Log something a hook refused. For the pre-push hook.
+  version                 Print the version.
+
+The checks are listed in harness/checks. https://github.com/irakli941/istack-cli
+`
+
+// Process is what a run of istack gets from the system.
+type Process struct {
+	Args    []string // without the program's name
+	Dir     string
+	Project string // where Claude Code was started; empty outside its hooks
+	Version string
+	Events  events.Log
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer
+}
+
+type command func(ctx context.Context, p Process, args []string) int
+
+var commands = map[string]command{
+	"check":         check,
+	"docs":          noArguments("docs", lintDocs),
+	"doctor":        noArguments("doctor", tryGuards),
+	"format-edited": noArguments("format-edited", formatEdited),
+	"record":        record,
+	"version":       noArguments("version", printVersion),
+	"--version":     noArguments("--version", printVersion),
+	"help":          noArguments("help", printUsage),
+	"--help":        noArguments("--help", printUsage),
+	"-h":            noArguments("-h", printUsage),
+}
+
+// Run runs one command and returns the exit code.
+func Run(ctx context.Context, p Process) int {
+	if len(p.Args) == 0 {
+		fmt.Fprint(p.Stderr, usage)
+		return Error
+	}
+	run, known := commands[p.Args[0]]
+	if !known {
+		return p.fail(fmt.Errorf("unknown command %q", p.Args[0]))
+	}
+	return run(ctx, p, p.Args[1:])
+}
+
+func noArguments(name string, run func(ctx context.Context, p Process) int) command {
+	return func(ctx context.Context, p Process, args []string) int {
+		if len(args) > 0 {
+			return p.fail(fmt.Errorf("%s takes no arguments", name))
+		}
+		return run(ctx, p)
+	}
+}
+
+func check(ctx context.Context, p Process, args []string) int {
+	flags := flag.NewFlagSet("check", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	pr := flags.Int("pr", 0, "")
+	err := flags.Parse(args)
+	named := false
+	flags.Visit(func(*flag.Flag) { named = true })
+	if err != nil || flags.NArg() > 0 || (named && *pr < 1) {
+		return p.fail(errors.New("usage: istack check [--pr <number>]"))
+	}
+	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
+		return checks.Run(ctx, cfg, checks.Options{Root: root, PR: *pr, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events})
+	})
+}
+
+func lintDocs(ctx context.Context, p Process) int {
+	return p.inProject(ctx, func(root string, _ config.Config) (bool, error) {
+		return docs.Run(ctx, root, p.Stdout, p.Events)
+	})
+}
+
+func tryGuards(ctx context.Context, p Process) int {
+	return p.inProject(ctx, func(root string, _ config.Config) (bool, error) {
+		return doctor.Run(ctx, root, p.Stdout, p.Events), nil
+	})
+}
+
+func formatEdited(ctx context.Context, p Process) int {
+	project := p.Project
+	if project == "" {
+		project = p.Dir
+	}
+	format.Edited(ctx, project, p.Stdin)
+	return OK
+}
+
+// record logs a refusal for a hook. It needs no harness/checks, so a hook can call it in any
+// state of the project.
+func record(ctx context.Context, p Process, args []string) int {
+	if len(args) != 2 {
+		return p.fail(errors.New("usage: istack record <check> <reason>"))
+	}
+	project, err := git.Toplevel(ctx, p.Dir)
+	if err != nil {
+		project = p.Dir
+	}
+	p.Events.Record(events.Event{Project: project, Command: "record", Check: args[0], Result: events.Fail, Reason: args[1]})
+	return OK
+}
+
+func printVersion(_ context.Context, p Process) int {
+	fmt.Fprintln(p.Stdout, p.Version)
+	return OK
+}
+
+func printUsage(_ context.Context, p Process) int {
+	fmt.Fprint(p.Stdout, usage)
+	return OK
+}
+
+// inProject runs a command that reports whether the project passed. A project written for a
+// newer istack stops here, before any command runs.
+func (p Process) inProject(ctx context.Context, run func(root string, cfg config.Config) (bool, error)) int {
+	root, err := git.Toplevel(ctx, p.Dir)
+	if err != nil {
+		return p.fail(err)
+	}
+	cfg, err := config.Load(root)
+	if err != nil {
+		return p.fail(err)
+	}
+	passed, err := run(root, cfg)
+	switch {
+	case ctx.Err() != nil || errors.Is(err, checks.ErrInterrupted):
+		return Interrupted
+	case err != nil:
+		return p.fail(err)
+	case !passed:
+		return Failed
+	}
+	return OK
+}
+
+func (p Process) fail(err error) int {
+	fmt.Fprintf(p.Stderr, "istack: %v\n", err)
+	return Error
+}
