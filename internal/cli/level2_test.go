@@ -938,8 +938,10 @@ func TestPreCommitHookKnowsServices(t *testing.T) {
 		"Baseten": {"b1" + "0_" + mix[:8] + "." + mix[:32]}, "Brevo": {"xkey" + "sib-" + hex[:64] + "-" + mix[:16], "xsmtp" + "sib-" + hex[:64] + "-" + mix[:16]},
 		"Buildkite": {"bku" + "a_" + low[:40]}, "CircleCI": {"CCI" + "PAT_" + mix[:22] + "_" + hex[:40]}, "ClickHouse": {"4b" + "1d" + mix[:38]},
 		"Clojars": {"CLO" + "JARS_" + low[:60]},
-		"Cloudflare": {"cf" + "k_" + mix[:40] + hex[:8], "cf" + "ut_" + mix[:40] + hex[:8], "cf" + "at_" + mix[:40] + hex[:8], "cf" + "ast_" + mix[:40] + hex[:8],
-			"cf" + "oat_" + mix[:43], "v1" + ".0-" + hex[:24] + "-" + hex[:73] + hex[:73], "eyJ" + "hIjoi" + mix[:160]},
+		"Cloudflare": {
+			"cf" + "k_" + mix[:40] + hex[:8], "cf" + "ut_" + mix[:40] + hex[:8], "cf" + "at_" + mix[:40] + hex[:8], "cf" + "ast_" + mix[:40] + hex[:8],
+			"cf" + "oat_" + mix[:43], "v1" + ".0-" + hex[:24] + "-" + hex[:73] + hex[:73], "eyJ" + "hIjoi" + mix[:160],
+		},
 		"Contentful": {"CFP" + "AT-" + mix[:43]}, "crates.io": {"ci" + "o" + mix[:32]}, "Databricks": {"dap" + "i" + hex[:32]}, "Deno": {"dd" + "p_" + mix[:36], "dd" + "w_" + mix[:36]},
 		"DigitalOcean": {"do" + "p_v1_" + hex[:64], "do" + "o_v1_" + hex[:64], "do" + "r_v1_" + hex[:64]},
 		"Discord":      {"M" + mix[:23] + "." + mix[:6] + "." + mix[:38], "https://discord" + ".com/api/webhooks/123456789012345678/" + mix[:68]},
@@ -951,7 +953,7 @@ func TestPreCommitHookKnowsServices(t *testing.T) {
 		"GitHub": {"gh" + "p_" + mix[:36], "gh" + "s_" + mix[:36], "github" + "_pat_" + mix[:82]},
 		"GitLab": {"glp" + "at-" + mix[:20], "glr" + "t-" + mix[:20], "glc" + "bt-64_" + mix[:20], "GR13" + "48941" + mix[:20]},
 		"Google": {"AI" + "za" + mix[:35], "GOC" + "SPX-" + mix[:28], "ya" + "29." + mix[:60]}, "Grafana": {"gls" + "a_" + mix[:32] + "_" + hex[:8], "gl" + "c_" + mix[:60]},
-		"Groq": {"gs" + "k_" + mix[:52]}, "HashiCorp": {"hv" + "s." + mix[:92], mix[:14] + ".atlas" + "v1." + mix[:67]}, "Heroku": {"HRK" + "U-AA" + mix[:58]},
+		"Groq": {"gs" + "k_" + mix[:52]}, "HashiCorp": {"hv" + "s." + mix[:92], "hv" + "s." + mix[:24], mix[:14] + ".atlas" + "v1." + mix[:67]}, "Heroku": {"HRK" + "U-AA" + mix[:58]},
 		"HubSpot": {"pat" + "-na1-" + uuid}, "Hugging Face": {"hf" + "_" + strings.Repeat("aBcD", 9)[:34], "api" + "_org_" + strings.Repeat("aBcD", 9)[:34]},
 		"Infracost": {"ic" + "o-" + mix[:32]}, "Klaviyo": {"pk" + "_" + hex[:34], "pk" + "_" + mix[:6] + "_" + hex[:34]}, "Langfuse": {"sk-" + "lf-" + uuid},
 		"LangSmith": {"lsv" + "2_pt_" + hex[:32] + "_" + hex[:10]}, "LaunchDarkly": {"sd" + "k-" + uuid, "ap" + "i-" + uuid}, "Linear": {"lin" + "_api_" + mix[:40]},
@@ -992,9 +994,11 @@ func TestPreCommitHookKnowsServices(t *testing.T) {
 		}
 		for j, key := range keys[service] {
 			// The name of the variable gives nothing away: only the form of the key can.
-			file := fmt.Sprintf("src/%d-%d.txt", i, j)
-			files[file] = service
-			p.write(file, "x \""+key+"\"\n")
+			for form, line := range []string{`x "` + key + `"`, "x=" + key, `"x\n` + key + `"`} {
+				file := fmt.Sprintf("src/%d-%d-%d.txt", i, j, form)
+				files[file] = service
+				p.write(file, line+"\n")
+			}
 		}
 		delete(keys, service)
 	}
@@ -1007,6 +1011,33 @@ func TestPreCommitHookKnowsServices(t *testing.T) {
 		if !strings.Contains(said, file+"\n") {
 			t.Errorf("let a key of %s through, %s", service, file)
 		}
+	}
+}
+
+// A name with a long run of zeros, as migrations have, is a file name and no stand-in for a key.
+func TestPreCommitHookNamesFile(t *testing.T) {
+	p := newRequest(t)
+	p.git("config", "core.hooksPath", ".githooks")
+	p.write("00000000000000_init", "sk_"+"live_"+strings.Repeat("aB3d", 6)+"\n")
+	p.git("add", "--all")
+	if said, err := p.tryCommit(); err == nil || !strings.Contains(said, "\n00000000000000_init\n") {
+		t.Errorf("%v\n%s", err, said)
+	}
+}
+
+// A tool that breaks in the middle of the search leaves no answer, which is not a clean one.
+func TestPreCommitHookBrokenSearch(t *testing.T) {
+	p := newRequest(t)
+	p.git("config", "core.hooksPath", ".githooks")
+	p.write("a.txt", "an ordinary line\n")
+	p.git("add", "--all")
+	broken := t.TempDir()
+	if err := os.WriteFile(filepath.Join(broken, "sed"), []byte("#!/bin/sh\nexit 2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", broken+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if said, err := p.tryCommit(); err == nil || !strings.Contains(said, "Refused: the search") {
+		t.Errorf("%v\n%s", err, said)
 	}
 }
 
@@ -1026,25 +1057,37 @@ func TestPreCommitHookReadsNames(t *testing.T) {
 		"Server=tcp:db.acme.io;User ID=app;Password=" + short + ";": true, "jdbc:postgresql://db.acme.io/app?user=app&password=" + short: true,
 		"clickhouse" + "://app:" + short + "@db.acme.io/app": true,
 
+		`os.environ["ACME_API_KEY"] = "` + random + `"`: true, `config['client_secret'] = '` + random + "'": true, `"{\"api_key\": \"` + random + `\"}"`: true,
+		"ACME_API_KEY_PROD=" + random: true, "ACME_TOKEN_2=" + random: true, "SMTP_PASS=" + short: true, "<password>" + short + "</password>": true,
+		`ACME_TOKEN="` + random + `.Zp5Xw2"`: true, "s3://AK" + "IAA1B2A1B2A1B2A1B2:x@bucket": true, "url=x%3DAK" + "IAA1B2A1B2A1B2A1B2": true,
+		`{"kty":"RSA","d":"` + strings.Repeat("aB3d", 170) + `aB3"}`: true, `{"kty":"EC","crv":"P-521","d":"` + strings.Repeat("aB3d", 22) + `"}`: true,
+
+		"DB_PASSWORD='q7Rk2mZ" + "x9Lw4.Tn8Vb3'": true, "PASSWORD='q7Rk2&m" + "Zx9Lw4Tn8'": true, `headers["X-Api-Key"] = "` + random + `"`: true,
+		"define('AUTH_KEY', '" + random + "')": true, `os.getenv("API_KEY", "` + random + `")`: true, `process.env.API_KEY || "` + random + `"`: true,
+		"TOTP_SECRET=JBSWY3DPEHPK" + "3PXPJBSWY3DPEHPK3PXP": true, "API_TOKEN=q7rk2mzx9lw4" + "tn8vb3yc6hd1": true,
+		strings.Repeat(`e.token=t(n),`, 400) + `api_key:"` + random + `",` + strings.Repeat("e=1,", 400): true,
+
 		"PrivateKey = " + jwk + "=": true, "VAPID_PRIVATE_KEY=" + jwk: true, "PRIVATE_KEY=0x" + hex + hex[:24]: true,
 		`{"kty":"EC","crv":"P-256","d":"` + jwk + `"}`: true, "tls.key: " + base64.StdEncoding.EncodeToString([]byte(pem)): true,
-		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "RSA PRIVATE", 1))):       true,
-		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "EC PRIVATE", 1))):        true,
-		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "OPENSSH PRIVATE", 1))):   true,
-		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "ENCRYPTED PRIVATE", 1))): true,
-		"key: MIIEvQIBADANBgkq" + "hkiG9w0BAQEFAASC" + strings.Repeat("aB3d", 16):                                        true,
-		"key: MIIEpAIBAAKC" + "AQEA" + strings.Repeat("aB3d", 16):                                                        true,
-		"key: MC4CAQAwBQYDK2Vw" + "BCIEI" + strings.Repeat("aB3d", 10) + "a":                                             true,
-		"key: MIGHAgEAMBMGByqG" + "SM49AgEGCCqGSM49AwEHBG0w" + strings.Repeat("aB3d", 16):                                true,
-		"Private-Lines: 8\n" + strings.Repeat("aB3d", 16):                                                                true,
-		"-----BEGIN SSH2 ENCRYPTED PRIVATE" + " KEY-----\n" + strings.Repeat("aB3d", 16):                                 true,
-		"x eyJhbGciOiJIUzI1NiJ9" + ".eyJyb2xlIjoic2VydmljZV9yb2xlIn0." + strings.Repeat("aB3d", 10):                      true,
+		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "RSA PRIVATE", 1))):                 true,
+		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "EC PRIVATE", 1))):                  true,
+		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "OPENSSH PRIVATE", 1))):             true,
+		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "ENCRYPTED PRIVATE", 1))):           true,
+		"key: MIIEvQIBADANBgkq" + "hkiG9w0BAQEFAASC" + strings.Repeat("aB3d", 16):                                                  true,
+		"key: MIIEpAIBAAKC" + "AQEA" + strings.Repeat("aB3d", 16):                                                                  true,
+		"key: MC4CAQAwBQYDK2Vw" + "BCIEI" + strings.Repeat("aB3d", 10) + "a":                                                       true,
+		"key: MIGHAgEAMBMGByqG" + "SM49AgEGCCqGSM49AwEHBG0w" + strings.Repeat("aB3d", 16):                                          true,
+		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "OPENSSH PRIVATE", 1)))[:64] + "\n": true,
+		"Private-Lines: 8\n" + strings.Repeat("aB3d", 16):                                                                          true,
+		"-----BEGIN SSH2 ENCRYPTED PRIVATE" + " KEY-----\n" + strings.Repeat("aB3d", 16):                                           true,
+		"x eyJhbGciOiJIUzI1NiJ9" + ".eyJyb2xlIjoic2VydmljZV9yb2xlIn0." + strings.Repeat("aB3d", 10):                                true,
 
 		`const apiKey = "` + random + `" // not a secret`: false, "ACME_API_KEY=your-api-key-goes-here-1": false, "apiKey = process.env.ACME_API_KEY_2": false,
 		`tokenKey: "checkout-extension-2-settings-page"`: false, "const token = generateTokenForUser2(user)": false, "API_KEY=${ACME_API_KEY_V2_PRODUCTION}": false,
 		"password = 'correct-horse-battery-1'": false, `"password": "$2b$10$q7Rk2mZx9Lw4Tn8Vb3Yc6Hd1"`: false, "GITHUB_TOKEN=gh" + "p_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": false,
 		"TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA": false, "private_key: /etc/ssl/acme/private/server-1.key": false,
-		"commit " + hex: false, `"integrity": "sha512-` + random + random + `=="`: false, "CLOUDFLARE_ACCOUNT_ID=" + hex[:32]: false,
+		"commit " + hex: false, "sha256:4b1d" + strings.Repeat("0a1b2c", 10): false, "api_key_id=" + random: false, "bypass " + short: false, `PASS="\x1b[32mPASS"`: false,
+		`apiKey: "${ACME_API_KEY_V2}-aB3daB3daB3d"`: false, `"token": "The token a1b2c3 is not valid for shop 42"`: false, `"integrity": "sha512-` + random + random + `=="`: false, "CLOUDFLARE_ACCOUNT_ID=" + hex[:32]: false,
 		"-----BEGIN CERTIFICATE-----\n" + "MIIDdzCCAl+gAwIBAgIEAgAAuTANBgkq" + "hkiG9w0BAQUFADBaMQswCQYDVQQG": false,
 		"key: MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A" + strings.Repeat("aB3d", 16):                                  false,
 		`const wasm = "AGFzbQEAAAAB` + "AK" + `IARBC0YNDCAFIANCKIhwZlYAJ/fwBgAn9"`:                            false, `wasm = "AGFzbQ` + "AT" + `BBACAEEPkJIAMoAgghBCADKAIMCzYCIAA"`: false,
