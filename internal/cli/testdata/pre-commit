@@ -35,8 +35,9 @@ secret="$secret|AIza[A-Za-z0-9_-]{30}|xox[abprs]-[A-Za-z0-9-]{20}|shp(at|ca|pa|s
 secret="$secret|EAA[A-Za-z0-9]{80}|npm_[A-Za-z0-9]{36}"
 # A private key with the start of the key itself: programs carry the first line alone.
 secret="$secret|PRIVATE KEY( BLOCK)?-----(\\\\r)?[^A-Za-z0-9+/]*[A-Za-z0-9][A-Za-z0-9+/]{39}"
-# A database address with a password. The last @ is where the host starts.
-secret="$secret|(postgres(ql)?|postgis|mysql2?|mariadb|mongodb|rediss?|amqps?|sqlserver|mssql)(\\+[a-z0-9]+)?://[^]:/@\"',; ]*:[^]/\"'<> ]+@([A-Za-z0-9-]+\\.[A-Za-z0-9]|\\[[0-9A-Fa-f])"
+# A database address with a password. The last @ is where the host starts. A bare name such as db is
+# a container on this machine, except for the names Render gives its databases (dpg-... and red-...).
+secret="$secret|(postgres(ql)?|postgis|mysql2?|mariadb|mongodb|rediss?|amqps?|sqlserver|mssql)(\\+[a-z0-9]+)?://[^]:/@\"',; ]*:[^]/\"'<> ]+@([A-Za-z0-9-]+\\.[A-Za-z0-9]|(dpg|red)-[a-z0-9]{10}|\\[[0-9A-Fa-f])"
 
 # What makes such an address harmless: a host on this machine or in an example, or a stand-in for
 # the password, such as $PASSWORD, ${password}, %s, [password], *** or postgres.
