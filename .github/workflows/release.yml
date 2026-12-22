@@ -19,6 +19,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27"
+      - name: The release carries the newest template
+        run: |
+          carried=$(sed -n 's/^const templateCommit = "\(.*\)"$/\1/p' internal/update/files.go)
+          newest=$(git ls-remote https://github.com/irakli941/istack refs/heads/main | cut -f 1)
+          echo "carried: $carried, newest: $newest"
+          test -n "$newest" && test "$carried" = "$newest"
       - run: go test ./...
       - name: Build
         run: |

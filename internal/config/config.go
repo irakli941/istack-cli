@@ -130,7 +130,7 @@ func (c *Config) setLevel(value string) error {
 	case c.Level != 0:
 		return errors.New(`a second "istack:" line`)
 	case level > maxLevel:
-		return fmt.Errorf("this project needs istack level %d and this istack knows up to %d. Install a newer one: https://github.com/irakli941/istack-cli#install", level, maxLevel)
+		return fmt.Errorf("this project needs istack level %d and this istack knows up to %d. Run: istack update", level, maxLevel)
 	}
 	c.Level = level
 	return nil

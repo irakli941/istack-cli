@@ -8,6 +8,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
@@ -22,6 +24,7 @@ import (
 	"github.com/irakli941/istack-cli/internal/merge"
 	"github.com/irakli941/istack-cli/internal/prove"
 	"github.com/irakli941/istack-cli/internal/shell"
+	"github.com/irakli941/istack-cli/internal/update"
 )
 
 // Exit codes.
@@ -40,6 +43,7 @@ const usage = `Usage: istack <command>
   docs                    Find broken links, orphan pages, stale pages and status contradictions in docs/.
   doctor                  Prove this project's guards still work: the git hooks and the deny list.
   format-edited           Format the file Claude Code just wrote. For its PostToolUse hook.
+  update                  Bring istack to its latest release: the program, and this project's files on a branch.
   record <check> <reason> Log something a hook refused. For the pre-push hook.
   version                 Print the version.
 
@@ -53,9 +57,13 @@ type Process struct {
 	Project string // where Claude Code was started; empty outside its hooks
 	Version string
 	Events  events.Log
-	Stdin   io.Reader
-	Stdout  io.Writer
-	Stderr  io.Writer
+	Program string // the file that is running, empty when the system doesn't say
+	// Exec replaces this process with another program. It returns only when it can't.
+	Exec     func(path string, args, env []string) error
+	Template update.Template
+	Stdin    io.Reader
+	Stdout   io.Writer
+	Stderr   io.Writer
 }
 
 type command func(ctx context.Context, p Process, args []string) int
@@ -67,6 +75,7 @@ var commands = map[string]command{
 	"docs":          noArguments("docs", lintDocs),
 	"doctor":        noArguments("doctor", tryGuards),
 	"format-edited": noArguments("format-edited", formatEdited),
+	"update":        noArguments("update", bringUp),
 	"record":        record,
 	"version":       noArguments("version", printVersion),
 	"--version":     noArguments("--version", printVersion),
@@ -188,6 +197,30 @@ func formatEdited(ctx context.Context, p Process) int {
 	return OK
 }
 
+// bringUp updates the program, then the project. A new program does the second part itself,
+// because it carries the new files. It reads no harness/checks first: a project written for a
+// newer istack is a reason to update.
+func bringUp(ctx context.Context, p Process) int {
+	program := update.Program{Version: p.Version, Path: p.Program}
+	updated, err := program.Newest(ctx, p.Stdout)
+	if err == nil && updated {
+		err = p.Exec(p.Program, []string{"istack", "update"}, os.Environ())
+	}
+	if err != nil {
+		return p.end(ctx, false, err)
+	}
+	root, err := git.Toplevel(ctx, p.Dir)
+	if err == nil {
+		_, err = os.Stat(filepath.Join(root, filepath.FromSlash(config.Path)))
+	}
+	if err != nil {
+		fmt.Fprintf(p.Stdout, "istack is %s. To update a project's files too, run this in the project\n", p.Version)
+		return OK
+	}
+	settled, err := update.Files(ctx, root, p.Version, p.Template, p.Stdout)
+	return p.end(ctx, settled, err)
+}
+
 // record logs a refusal for a hook. It needs no harness/checks, so a hook can call it in any
 // state of the project.
 func record(ctx context.Context, p Process, args []string) int {
@@ -224,6 +257,11 @@ func (p Process) inProject(ctx context.Context, run func(root string, cfg config
 		return p.fail(err)
 	}
 	passed, err := run(root, cfg)
+	return p.end(ctx, passed, err)
+}
+
+// end turns how a command ended into an exit code.
+func (p Process) end(ctx context.Context, passed bool, err error) int {
 	switch {
 	case ctx.Err() != nil || errors.Is(err, shell.ErrInterrupted):
 		return Interrupted
