@@ -362,6 +362,7 @@ func TestMerge(t *testing.T) {
 		{"a pull request that is merged", func(p *request) { p.set("state", "MERGED") }, "PR 7 is merged"},
 		{"a draft", func(p *request) { p.set("isDraft", true) }, "PR 7 is a draft"},
 		{"a pull request from a fork", func(p *request) { p.set("isCrossRepository", true) }, "comes from a fork"},
+		{"a pull request on top of another", func(p *request) { p.set("baseRefName", "parent") }, "PR 7 would go into parent and never reach main. Merge that one first, then: gh pr edit 7 --base main"},
 		{"the checkout of another branch", func(p *request) { p.git("checkout", "--quiet", "-b", "elsewhere") }, "PR 7 is the branch work and this checkout is on elsewhere"},
 		{"a branch someone else pushed to", func(p *request) {
 			p.write("src/code.txt", "theirs\n")

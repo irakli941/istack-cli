@@ -85,7 +85,7 @@ At most two `istack check` runs go at once on one machine. A third run waits. Ea
 `istack merge <n>` is how a pull request reaches `main`. Run it in the checkout of the pull request's branch. It:
 
 1. waits for any other `istack merge` of the same repository on this machine,
-2. refuses a pull request that is closed, a draft or from a fork, and a checkout with uncommitted changes,
+2. refuses a pull request that is closed, a draft, from a fork or based on another branch than `main`, and a checkout with uncommitted changes,
 3. brings the newest `main` into the branch,
 4. holds the pull request to its rules, before any slow check,
 5. runs every check, or uses the pass from the last 7 days when one covers exactly these files,

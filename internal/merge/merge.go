@@ -125,6 +125,8 @@ func ready(ctx context.Context, o check.Options) (pull.Request, error) {
 		return pull.Request{}, refuse("PR %d is a draft. When it is done: gh pr ready %d", o.PR, o.PR)
 	case request.Fork:
 		return pull.Request{}, refuse("PR %d comes from a fork, so someone else's code would run here. Read it and merge it on GitHub", o.PR)
+	case request.Base != "main":
+		return pull.Request{}, refuse("PR %d would go into %s and never reach main. Merge that one first, then: gh pr edit %d --base main", o.PR, request.Base, o.PR)
 	case request.Branch != branch:
 		return pull.Request{}, refuse("PR %d is the branch %s and this checkout is on %s. Go to its checkout first", o.PR, request.Branch, cmp.Or(branch, "no branch"))
 	}
