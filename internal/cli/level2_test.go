@@ -806,6 +806,7 @@ func TestPreCommitHook(t *testing.T) {
 		"sqlserver" + "://app:" + password + "@db.acme.io", "postgresql+asyncpg" + "://app:" + password + "@db.acme.io/app",
 		"postgres" + "://app:" + password + "@[2001:db8::1]:5432/app",
 		"postgres" + "://app:" + password + "@pg.prod.svc.cluster.local:5432/app", "postgres" + "://app:ab,cd{9@db.acme.io/x",
+		"postgresql" + "://app:" + password + "@dpg-c1a2b3c4d5e6f7g8h9i0-a/app", "redis" + "://default:" + password + "@red-c1a2b3c4d5e6f7g8h9i0:6379",
 		"postgres" + "://app:$ecret9Pw@db.acme.io/x", "mongodb" + "://app:" + password + "@a.acme.io:27017,b.acme.io:27017/x", "redis" + "://:" + password + "@cache.acme.io:6379",
 	} {
 		t.Run("refuses a database address: "+line, func(t *testing.T) {
