@@ -3,11 +3,13 @@
 package check
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -166,7 +168,7 @@ func (r *run) check(ctx context.Context, c config.Check) error {
 	case result.Reason == "":
 		r.summary = append(r.summary, fmt.Sprintf("- pass %s: %ds", c.Name, took))
 		if log != "" {
-			fmt.Fprintf(r.Stdout, "pass, %ds\n", took)
+			fmt.Fprintf(r.Stdout, "pass, %ds%s\n", took, warnings(log))
 		}
 	case r.maySkip(c) && result.Skipped:
 		_, last, _ := cutLast(result.Tail)
@@ -182,6 +184,33 @@ func (r *run) check(ctx context.Context, c config.Check) error {
 	}
 	r.record(c.Name, result.Reason)
 	return nil
+}
+
+var (
+	aWarning   = regexp.MustCompile(`(?i)\bwarn(?:ings?)?\b`)
+	noWarnings = regexp.MustCompile(`(?i)\b(?:0|no) warnings?\b`)
+)
+
+// warnings says how many lines of a passed check's output are about a warning, since nothing
+// else of that output is shown.
+func warnings(log string) string {
+	output, err := os.ReadFile(log)
+	if err != nil {
+		return ""
+	}
+	count := 0
+	for line := range bytes.Lines(output) {
+		if aWarning.Match(noWarnings.ReplaceAll(line, nil)) {
+			count++
+		}
+	}
+	switch count {
+	case 0:
+		return ""
+	case 1:
+		return ". 1 line mentions a warning: " + log
+	}
+	return fmt.Sprintf(". %d lines mention a warning: %s", count, log)
 }
 
 // maySkip reports whether a check can say that it had nothing to do. The linter and the tests

@@ -9,34 +9,56 @@
 # Any bytes are text here. Without this, macOS stops reading at the first one that isn't UTF-8.
 export LC_ALL=C
 
+# --text reads what git calls binary too: a dump, a UTF-16 file, a file marked -diff. The lines
+# around a change show whether it is inside a private key.
 lines() {
-  git diff --cached -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR
+  git diff --cached -U5 --text --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMRT
 }
 if ! lines >/dev/null; then
   echo "Refused: git can't show what is in this commit, so nothing looked for secrets." >&2
   exit 1
 fi
 
-# git puts quotes around a name with an unusual letter.
-files=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)\.env("?$|\.)' | grep -vE '\.(example|sample|template)"?$')
+# .env, .env.local, .env-prod, ".env copy", .env.d/prod, and not .envrc. git puts quotes around a
+# name with an unusual letter.
+files=$(git diff --cached --name-only --diff-filter=ACMRT | grep -E '(^"?|/)\.env([^A-Za-z/]|$)' | grep -vE '[._-](example|sample|template)"?$')
 if [ -n "$files" ]; then
   echo "Refused: this file holds secrets and stays on this machine. Add it to .gitignore:" >&2
   echo "$files" >&2
   exit 1
 fi
 
-# Anthropic and OpenAI, Stripe, GitHub, AWS, Google, Slack, Shopify, Meta, npm, private keys.
-secret='sk-(ant|proj)-[A-Za-z0-9_-]{20}|(sk|rk)_live_[A-Za-z0-9]{16}|whsec_[A-Za-z0-9]{24}'
+# Anthropic and OpenAI, Stripe, GitHub, AWS, Google, Slack, Shopify, Meta, npm.
+secret='[^A-Za-z0-9]sk-(ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20}|(sk|rk)_live_[A-Za-z0-9]{16}|whsec_[A-Za-z0-9]{24}'
 secret="$secret|gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|(AKIA|ASIA)[A-Z0-9]{16}"
 secret="$secret|AIza[A-Za-z0-9_-]{30}|xox[abprs]-[A-Za-z0-9-]{20}|shp(at|ca|pa|ss)_[A-Fa-f0-9]{30}"
-secret="$secret|EAA[A-Za-z0-9]{80}|npm_[A-Za-z0-9]{36}|-----BEGIN [A-Z ]*PRIVATE KEY"
+secret="$secret|EAA[A-Za-z0-9]{80}|npm_[A-Za-z0-9]{36}"
+# A private key with the start of the key itself: programs carry the first line alone.
+secret="$secret|PRIVATE KEY( BLOCK)?-----(\\\\r)?[^A-Za-z0-9+/]*[A-Za-z0-9][A-Za-z0-9+/]{39}"
+# A database address with a password. The last @ is where the host starts.
+secret="$secret|(postgres(ql)?|postgis|mysql2?|mariadb|mongodb|rediss?|amqps?|sqlserver|mssql)(\\+[a-z0-9]+)?://[^]:/@\"',; ]*:[^]/\"'<> ]+@([A-Za-z0-9-]+\\.[A-Za-z0-9]|\\[[0-9A-Fa-f])"
 
-found=$(lines | awk '
+# What makes such an address harmless: a host on this machine or in an example, or a stand-in for
+# the password, such as $PASSWORD, ${password}, %s, [password], *** or postgres.
+host='(localhost|127\.[0-9.]+|0\.0\.0\.0|\[::1]|host\.docker\.internal|([A-Za-z0-9-]+\.)*(example(\.(com|org|net))?|test|invalid))'
+ends='([^A-Za-z0-9.-]|\.[^A-Za-z0-9]|\.?$)'
+password='(\$[A-Z_][A-Z0-9_]*|\$[A-Za-z_]+|\$?\{+[^}]*}+|\$\([^)]*\)|%[a-z]|%\([^)]*\)s|\[[^]]*]|\*+|postgres|password|changeme)'
+port=':[0-9]{2,5},'
+
+found=$(lines | tr -d '\000' | awk '
   /^diff --git /       { hunk = 0 }
   /^\+\+\+ / && !hunk  { file = substr($0, 7); next }
-  /^@@/                { hunk = 1; next }
-  hunk && /^\+/        { print file ": " substr($0, 2) }
-' | grep -E -e "$secret" | grep -v 'not a secret' | cut -d: -f1 | sort -u)
+  /^@@/                { hunk = 1; key = 0; next }
+  hunk && /^[+ ]/ {
+    line = substr($0, 2)
+    new = /^\+/
+    if (new) print file ": " line
+    # The lines after the first one of a private key: a few may say how it is locked.
+    if (key > 0) { key--; if (new) print file ": PRIVATE KEY-----" line }
+    if (line ~ /END [A-Z ]*PRIVATE KEY/) key = 0
+    else if (line ~ /BEGIN [A-Z ]*PRIVATE KEY/ && line !~ /not a secret/) key = 5
+  }
+' | sed -E -e "s#@$host$ends#@ #g" -e "s#:$password@#:@#g" -e "s#$port#,#g" | grep -E -e "$secret" | grep -v 'not a secret' | cut -d: -f1 | sort -u)
 if [ -n "$found" ]; then
   echo "Refused: a new line in these files looks like a key or a password. Read it from an environment variable:" >&2
   echo "$found" >&2
