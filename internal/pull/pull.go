@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Request is a pull request as GitHub sees it.
@@ -29,14 +30,21 @@ type Request struct {
 // Check is one of GitHub's own checks. A check run has a name, a status and a conclusion; the
 // older commit status has a context and a state.
 type Check struct {
-	Name, Status, Conclusion string
-	Context, State           string
+	Name, Conclusion string
+	Context, State   string
+	WorkflowName     string
+	StartedAt        time.Time
 }
 
-const fields = "number,title,body,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,mergeable,statusCheckRollup"
+const (
+	// ForRules is what the rules read. A token that can't see GitHub's checks can still read it.
+	ForRules = "number,title,body,baseRefName"
+	// ForMerge is what a merge reads.
+	ForMerge = ForRules + ",state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup"
+)
 
-// View reads pull request number with the GitHub CLI.
-func View(ctx context.Context, root string, number int, stderr io.Writer) (Request, error) {
+// View reads the named fields of pull request number with the GitHub CLI.
+func View(ctx context.Context, root string, number int, fields string, stderr io.Writer) (Request, error) {
 	cmd := exec.CommandContext(ctx, "gh", "pr", "view", strconv.Itoa(number), "--json", fields)
 	cmd.Dir = root
 	cmd.Stderr = stderr
@@ -52,8 +60,20 @@ func View(ctx context.Context, root string, number int, stderr io.Writer) (Reque
 }
 
 // Unfinished sorts GitHub's own checks into the ones that failed and the ones still running.
+// A check that ran more than once on a commit counts by its newest run.
 func (r Request) Unfinished() (failed, running []string) {
-	for _, c := range r.Checks {
+	type key struct{ workflow, name, context string }
+	newest := map[key]int{}
+	for i, c := range r.Checks {
+		k := key{c.WorkflowName, c.Name, c.Context}
+		if last, ran := newest[k]; !ran || !c.StartedAt.Before(r.Checks[last].StartedAt) {
+			newest[k] = i
+		}
+	}
+	for i, c := range r.Checks {
+		if newest[key{c.WorkflowName, c.Name, c.Context}] != i {
+			continue
+		}
 		name, result := c.Name, c.Conclusion
 		if c.Context != "" {
 			name, result = c.Context, c.State

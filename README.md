@@ -86,13 +86,14 @@ At most two `istack check` runs go at once on one machine. A third run waits. Ea
 
 1. waits for any other `istack merge` of the same repository on this machine,
 2. refuses a pull request that is closed, a draft or from a fork, and a checkout with uncommitted changes,
-3. holds the pull request to its rules, before any slow check,
-4. brings the newest `main` into the branch,
+3. brings the newest `main` into the branch,
+4. holds the pull request to its rules, before any slow check,
 5. runs every check, or uses the pass from the last 7 days when one covers exactly these files,
-6. starts over from step 4 if `main` moved in the meantime,
-7. pushes, waits for GitHub, and refuses when a check on GitHub failed or is still running,
-8. writes the proof into the pull request, under `## Local checks`,
-9. merges that commit and no other, with a merge commit.
+6. pushes, waits for GitHub, and refuses when a check on GitHub failed or is still running,
+7. writes the proof into the pull request, under `## Local checks`,
+8. merges that commit and no other, with a merge commit.
+
+If `main` moves before the last step, it starts over from step 3.
 
 When it refuses, it prints `Not merged:` and what to do.
 
@@ -102,9 +103,9 @@ When it refuses, it prints `Not merged:` and what to do.
 istack prove go test ./internal/cart -run TestEmptyCart
 ```
 
-A test that passes with and without the fix proves nothing. `istack prove` runs the command with the fix. Then it takes everything but the tests back to where the branch left `main`, runs the command again, and puts the fix back. The test has to pass the first time and fail the second. Commit the fix and its test first.
+A test that passes with and without the fix proves nothing. `istack prove` runs the command with the fix. Then it takes everything but the tests back to where the branch left `main`, runs the command again, and puts the fix back. The test has to pass the first time and fail the second. Commit the fix and its test first. For a pull request that isn't based on `main`, name its base: `istack prove --base <branch> <command>`.
 
-`istack merge` finds the proof by itself.
+`istack merge` finds the proof by itself. When the test or the fix changes after that, prove it again.
 
 ## Pull request rules
 
@@ -113,9 +114,9 @@ A test that passes with and without the fix proves nothing. `istack prove` runs 
 | Rule | Level | A pull request that | Needs |
 |---|---|---|---|
 | `screens` | 1 | changes something under a `screens:` path | A screenshot in its body, or `No screenshots: <why>`. |
-| `review` | 2 | changes anything outside `docs/` | A `## Review` section that answers each finding: `- fixed: <what>`, `- later: <what, and where it is written down>` or `- dismissed: <what, and why>`. Or `No findings`. A line that starts with `- open` stops the merge. |
+| `review` | 2 | changes anything outside `docs/` | A `## Review` section that answers each finding: `- fixed: <what>`, `- later: <what, and where it is written down>` or `- dismissed: <what, and why>`. Or `No findings`. |
 | `fix` | 2 | has a title that starts with `fix` or `bugfix` | An `istack prove` that passed, or `No failing test: <why>`. |
-| `guards` | 2 | changes a guard, deletes a test, or adds a line that switches off a test or a lint rule | `Guards changed: <why>`. |
+| `guards` | 2 | changes a guard, deletes a test file, ends with fewer tests, or switches off a test or a lint rule | `Guards changed: <why>`. |
 
 ## What `istack docs` checks
 
@@ -136,7 +137,7 @@ Problems fail the check. Warnings don't, because time passing must not block an 
 ## What `istack doctor` checks
 
 - `.githooks/pre-push` refuses a push to `main` and a push that deletes it, and lets a push to a branch named `main-menu` through. The hook decides in plain `sh`, so it refuses on a machine without `istack` too.
-- At level 2, `.githooks/pre-commit` refuses a commit with a secret key or a `.env` file, and lets an ordinary line through.
+- At level 2, `.githooks/pre-commit` refuses a commit with a secret key or a `.env` file, and lets an ordinary line through. It must print `Refused` when it does. A step of your own goes at the end of the hook.
 - `core.hooksPath` is `.githooks`, so git runs those hooks.
 - A `SessionStart` hook in `.claude/settings.json` sets `core.hooksPath`, so a fresh clone gets the hooks in its first session.
 - The deny list in `.claude/settings.json` holds these ten rules, word for word:

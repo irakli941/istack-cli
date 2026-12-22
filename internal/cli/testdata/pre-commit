@@ -4,9 +4,19 @@
 # this hook on, and `istack doctor` tries it.
 #
 # It names the file and never prints the line. A made-up key in a test is let through when its
-# line says "not a secret".
+# line says "not a secret". A step of your own goes at the end: istack doctor looks for "Refused".
 
-files=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)\.env($|\.)' | grep -vE '\.(example|sample|template)$')
+# Any bytes are text here. Without this, macOS stops reading at the first one that isn't UTF-8.
+export LC_ALL=C
+
+git diff --cached --quiet
+if [ $? -gt 1 ]; then
+  echo "Refused: git can't show what is in this commit, so nothing looked for secrets." >&2
+  exit 1
+fi
+
+# git puts quotes around a name with an unusual letter.
+files=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)\.env("?$|\.)' | grep -vE '\.(example|sample|template)"?$')
 if [ -n "$files" ]; then
   echo "Refused: this file holds secrets and stays on this machine. Add it to .gitignore:" >&2
   echo "$files" >&2

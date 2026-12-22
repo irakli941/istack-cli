@@ -41,20 +41,37 @@ func fakeGitHub(dir string, args []string) int {
 	switch args[1] {
 	case "view":
 		pr["headRefOid"] = head
+		if late, ok := pr["fakeLateCheck"]; ok && strings.Contains(args[4], "statusCheckRollup") {
+			if _, seen := pr["fakeSeen"]; seen {
+				pr["statusCheckRollup"] = []any{late}
+			}
+			pr["fakeSeen"] = true
+			break
+		}
 		_ = json.NewEncoder(os.Stdout).Encode(pr)
 		return 0
 	case "edit":
 		body, _ := io.ReadAll(os.Stdin)
 		pr["body"] = string(body)
+		if _, ok := pr["fakeMovesMainOnEdit"]; ok {
+			delete(pr, "fakeMovesMainOnEdit")
+			remote("update-ref", "refs/heads/main", remote("-c", "user.name=x", "-c", "user.email=x@example.com", "commit-tree", "-p", "main", "-m", "moved", "main^{tree}"))
+		}
 	case "merge":
 		if !slices.Equal(args[3:], []string{"--merge", "--match-head-commit", head}) {
 			fmt.Fprintln(os.Stderr, "head branch was modified:", args)
 			return 1
 		}
+		if _, ok := pr["fakeQueue"]; ok {
+			return 0
+		}
 		pr["state"] = "MERGED"
 		remote("update-ref", "refs/heads/main", head)
 	default:
 		return 1
+	}
+	if args[1] == "view" {
+		_ = json.NewEncoder(os.Stdout).Encode(pr)
 	}
 	data, _ = json.Marshal(pr)
 	if err := os.WriteFile(file, data, 0o600); err != nil {
@@ -225,6 +242,59 @@ func TestMerge(t *testing.T) {
 		code, out := p.istack("merge", "7")
 		expect(t, code, out, cli.OK, "Bringing the newest main into this branch\n", "Merged PR 7")
 	})
+	t.Run("starts over when main moves while GitHub catches up", func(t *testing.T) {
+		p := newRequest(t)
+		p.set("fakeMovesMainOnEdit", true)
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Bringing the newest main into this branch\n", "Merged PR 7")
+	})
+	t.Run("runs a check that main has just added", func(t *testing.T) {
+		p := newRequest(t)
+		p.mainMoves("harness/checks", level2+"check types: exit 1\n")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "> types: exit 1", "Not merged: a check failed")
+	})
+	t.Run("tries again what a check skipped", func(t *testing.T) {
+		p := newRequest(t)
+		key := filepath.Join(t.TempDir(), "key")
+		p.write("harness/checks", level2+"check paid: test -e "+key+" || { echo no key; exit 77; }\n")
+		p.set("body", ready+"\nGuards changed: one more check\n")
+		p.push("a check that needs a key")
+		_, out := p.istack("check")
+		if !strings.Contains(out, "- skip paid: no key") {
+			t.Fatal(out)
+		}
+		if err := os.WriteFile(key, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "- pass paid: 0s")
+	})
+	t.Run("counts the newest run of a check on GitHub", func(t *testing.T) {
+		p := newRequest(t)
+		p.set("statusCheckRollup", []any{
+			map[string]any{"name": "build", "workflowName": "ci", "conclusion": "SUCCESS", "startedAt": "2027-01-10T10:05:00Z"},
+			map[string]any{"name": "build", "workflowName": "ci", "conclusion": "CANCELLED", "startedAt": "2027-01-10T10:00:00Z"},
+		})
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Merged PR 7")
+	})
+	t.Run("waits for GitHub's checks to start", func(t *testing.T) {
+		p := newRequest(t)
+		p.write(".github/workflows/ci.yml", "on: pull_request\n")
+		p.push("a workflow")
+		p.set("fakeLateCheck", map[string]any{"name": "build", "conclusion": "FAILURE"})
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "GitHub's own checks failed: build")
+	})
+	t.Run("works with a tag named like the branch and a user's own git settings", func(t *testing.T) {
+		p := newRequest(t)
+		p.git("tag", "work")
+		p.git("config", "merge.ff", "only")
+		p.mainMoves("other.txt", "new\n")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Merged PR 7")
+	})
 	t.Run("pushes commits the pull request doesn't have yet", func(t *testing.T) {
 		p := newRequest(t)
 		p.write("src/code.txt", "bug\nnewer\n")
@@ -276,6 +346,11 @@ func TestMerge(t *testing.T) {
 			p.set("body", ready+"Guards changed: to test it\n")
 			p.push("a test that writes")
 		}, "the checks passed but changed files in the checkout"},
+		{"a new file that git is told to hide", func(p *request) {
+			p.git("config", "status.showUntrackedFiles", "no")
+			p.write("new.txt", "x")
+		}, "these files are not committed"},
+		{"a merge that GitHub only queued", func(p *request) { p.set("fakeQueue", true) }, "GitHub put PR 7 in its merge queue"},
 		{"a pull request without a review", func(p *request) { p.set("body", "## Why\nx") }, "- review: run /code-review, then answer each finding"},
 		{"a pull request that is merged", func(p *request) { p.set("state", "MERGED") }, "PR 7 is merged"},
 		{"a draft", func(p *request) { p.set("isDraft", true) }, "PR 7 is a draft"},
@@ -334,7 +409,11 @@ func TestPullRequestRules(t *testing.T) {
 		{"findings that all have an answer", func(p *request) {
 			p.set("body", "## Review\n- fixed: a crash\n- later: a long name, in docs/hot.md\n- dismissed: a race, one writer only\n## Next")
 		}, "- pass review"},
-		{"a finding that is still open", func(p *request) { p.set("body", "## Review\n- fixed: a\n- open: a crash\n") }, "- FAIL review: a finding has no answer yet: - open: a crash"},
+		{"a finding that is still open", func(p *request) { p.set("body", "## Review\n- fixed: a\n- open: a crash\n") }, `- FAIL review: a finding has no answer yet. Start it with "fixed:", "later:" or "dismissed:": - open: a crash`},
+		{"a finding without an answer among others", func(p *request) { p.set("body", "## Review\n- fixed: a typo\n- crash when the cart is empty\n") }, `- FAIL review: a finding has no answer yet. Start it with "fixed:", "later:" or "dismissed:": - crash when`},
+		{"a numbered finding without an answer", func(p *request) { p.set("body", "## Review\nNo findings\n1. a crash\n") }, "- FAIL review: a finding has no answer yet"},
+		{"no findings yet", func(p *request) { p.set("body", "## Review\nNo findings yet, still to run\n") }, "- FAIL review: run /code-review"},
+		{"no findings, with a word about it", func(p *request) { p.set("body", "## Review\n- No findings: two passes.\n") }, "- pass review"},
 		{"an empty review", func(p *request) { p.set("body", "## Review\n\n## Next\n- fixed: x") }, "- FAIL review: run /code-review"},
 		{"a review only in the template's comment", func(p *request) { p.set("body", "## Review\n<!--\n- fixed: x\nNo findings -->\n") }, "- FAIL review"},
 		{"the hint pasted as the answer", func(p *request) { p.set("body", "## Review\n- fixed: <what>\n") }, "- FAIL review"},
@@ -358,6 +437,28 @@ func TestPullRequestRules(t *testing.T) {
 		{"a change to the deny list", func(p *request) { p.write(".claude/settings.json", "{}"); p.commit("x") }, "- FAIL guards: "},
 		{"a deleted test", func(p *request) { p.remove("tests/old.txt"); p.commit("x") }, "for tests/old.txt (deleted)"},
 		{"a renamed test", func(p *request) { p.git("mv", "tests/old.txt", "tests/new.txt"); p.commit("x") }, "- pass guards"},
+		{"a deleted test beside a new one that looks like it", func(p *request) {
+			same := strings.Repeat("the same setup in both\n", 12)
+			p.git("checkout", "--quiet", "main")
+			p.write("tests/cart.txt", same+"cart one\ncart two\ncart three\n")
+			p.commit("a cart test")
+			p.git("push", "--quiet", "origin", "main")
+			p.git("checkout", "--quiet", "work")
+			p.git("merge", "--quiet", "main")
+			p.remove("tests/cart.txt")
+			p.write("tests/order.txt", same+"order one\norder two\norder three\norder four\n")
+			p.commit("x")
+		}, "for tests/cart.txt (deleted)"},
+		{"fewer tests in a file that stays", func(p *request) {
+			p.git("checkout", "--quiet", "main")
+			p.write("tests/a.js", "it('adds', f)\nit('removes', f)\ntest('total', f)\n")
+			p.commit("three tests")
+			p.git("push", "--quiet", "origin", "main")
+			p.git("checkout", "--quiet", "work")
+			p.git("merge", "--quiet", "main")
+			p.write("tests/a.js", "it('adds one', f)\nif (/x/.test(y)) f()\n")
+			p.commit("x")
+		}, "for 2 fewer tests"},
 		{"a skipped test", func(p *request) { p.write("tests/a.js", "it.skip('works')\n"); p.commit("x") }, `"it.skip" added 1×`},
 		{"a silenced lint rule", func(p *request) { p.write("src/a.js", "// eslint-disable-next-line\n"); p.commit("x") }, `"eslint-disable" added 1×`},
 		{"the same words in a page", func(p *request) { p.write("docs/a.md", "never write eslint-disable\n"); p.commit("x") }, "- pass guards"},
@@ -437,6 +538,52 @@ func TestProve(t *testing.T) {
 		code, out = p.istack("merge", "7")
 		expect(t, code, out, cli.OK, "- pass fix: without the fix, `"+test+"` fails")
 	})
+	t.Run("asks again when the test changed after the proof", func(t *testing.T) {
+		p := fixed(t)
+		p.istack("prove", test)
+		p.write("tests/bug.sh", "true\n")
+		p.push("a test that catches nothing")
+		code, out := p.istack("check", "--pr", "7")
+		expect(t, code, out, cli.Failed, "- FAIL fix")
+	})
+	t.Run("keeps the proof when main changes other lines of the same file", func(t *testing.T) {
+		p := newRequest(t)
+		long := "bug\n" + strings.Repeat("a line\n", 20)
+		p.git("checkout", "--quiet", "main")
+		p.write("src/long.txt", long)
+		p.commit("a long file")
+		p.git("push", "--quiet", "origin", "main")
+		p.git("checkout", "--quiet", "work")
+		p.git("merge", "--quiet", "main")
+		p.write("src/long.txt", strings.Replace(long, "bug", "good", 1))
+		p.write("tests/bug.sh", "if grep bug src/long.txt; then exit 1; fi\n")
+		p.push("fix the bug")
+		p.set("title", "fix: the bug")
+		p.istack("prove", test)
+		p.git("checkout", "--quiet", "main")
+		p.write("src/long.txt", long+"the end\n")
+		p.commit("another line")
+		p.git("push", "--quiet", "origin", "main")
+		p.git("checkout", "--quiet", "work")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Bringing the newest main", "- pass fix: without the fix")
+	})
+	t.Run("compares with the branch the pull request is based on", func(t *testing.T) {
+		p := newRequest(t)
+		p.git("push", "--quiet", "origin", "work:parent")
+		p.write("src/code.txt", "good\n")
+		p.write("tests/bug.sh", "if grep new src/code.txt; then exit 1; fi\n")
+		p.push("fix what the parent added")
+		p.set("title", "fix: the bug")
+		p.set("baseRefName", "parent")
+		p.istack("prove", "! grep bug src/code.txt")
+		code, out := p.istack("check", "--pr", "7")
+		expect(t, code, out, cli.Failed, "istack prove --base parent <command that runs it>")
+		code, out = p.istack("prove", "--base", "parent", test)
+		expect(t, code, out, cli.OK, "proved")
+		code, out = p.istack("check", "--pr", "7")
+		expect(t, code, out, cli.OK, "- pass fix")
+	})
 	t.Run("refuses a test that passes without the fix", func(t *testing.T) {
 		p := fixed(t)
 		code, out := p.istack("prove", "true")
@@ -486,7 +633,7 @@ func TestProve(t *testing.T) {
 	})
 	t.Run("needs a command", func(t *testing.T) {
 		code, out := newRepo(t).istack("prove", "--")
-		expect(t, code, out, cli.Error, "usage: istack prove <command that runs the test>")
+		expect(t, code, out, cli.Error, "usage: istack prove [--base <branch>] <command that runs the test>")
 	})
 }
 
@@ -549,6 +696,12 @@ func TestDoctorLevel2(t *testing.T) {
 		p.git("config", "core.hooksPath", ".githooks")
 		return p
 	}
+	t.Run("passes a hook with a step of the project's own", func(t *testing.T) {
+		p := healthy(t)
+		p.write(".githooks/pre-commit", p.read(".githooks/pre-commit")+"test -f harness/checks\n")
+		code, out := p.istack("doctor")
+		expect(t, code, out, cli.OK, "21 guards tried, 0 problems\n")
+	})
 	t.Run("passes a project whose guards all work", func(t *testing.T) {
 		code, out := healthy(t).istack("doctor")
 		expect(t, code, out, cli.OK, "21 guards tried, 0 problems\n")
@@ -557,9 +710,10 @@ func TestDoctorLevel2(t *testing.T) {
 		damage func(p *request)
 		want   string
 	}{
-		"a hook that lets secrets in": {func(p *request) { p.write(".githooks/pre-commit", "#!/bin/sh\nexit 0\n") }, "let a secret key into a commit"},
-		"a hook that refuses all":     {func(p *request) { p.write(".githooks/pre-commit", "#!/bin/sh\nexit 1\n") }, "refused an ordinary line"},
-		"no hook for commits":         {func(p *request) { p.remove(".githooks/pre-commit") }, ".githooks/pre-commit: can't run it"},
+		"a hook that lets secrets in":       {func(p *request) { p.write(".githooks/pre-commit", "#!/bin/sh\nexit 0\n") }, "let a secret key into a commit"},
+		"a hook that refuses all":           {func(p *request) { p.write(".githooks/pre-commit", "#!/bin/sh\necho Refused: no; exit 1\n") }, "refused an ordinary line"},
+		"a hook that fails before it looks": {func(p *request) { p.write(".githooks/pre-commit", "#!/bin/sh\nexit 1\n") }, "let a secret key into a commit"},
+		"no hook for commits":               {func(p *request) { p.remove(".githooks/pre-commit") }, ".githooks/pre-commit: can't run it"},
 		"a merge that skips istack": {func(p *request) {
 			p.write(".claude/settings.json", strings.ReplaceAll(p.read(".claude/settings.json"), "gh pr merge", "gh pr mango"))
 		}, `the deny list lacks "Bash(gh pr merge*)", so nothing stops a merge that skips the checks`},
@@ -605,13 +759,19 @@ func TestPreCommitHook(t *testing.T) {
 			}
 		})
 	}
-	for file, refuse := range map[string]bool{".env": true, "app/.env.local": true, ".env.example": false, "src/.environment": false} {
+	for file, refuse := range map[string]bool{".env": true, "app/.env.local": true, ".env.example": false, "café/.env": true, "café/.env.example": false, "src/.environment": false} {
 		t.Run(fmt.Sprintf("a file named %s, refused: %v", file, refuse), func(t *testing.T) {
 			if refused, said := commit(t, file, "KEY=1"); refused != refuse {
 				t.Errorf("refused %v, said\n%s", refused, said)
 			}
 		})
 	}
+	t.Run("finds a key after a line that isn't UTF-8", func(t *testing.T) {
+		t.Setenv("LC_ALL", "en_US.UTF-8")
+		if refused, said := commit(t, "src/latin.txt", "caf\xe9 line\n"+secrets["Stripe"]); !refused {
+			t.Error("let it through: " + said)
+		}
+	})
 	t.Run("lets a made-up key through when its line says so", func(t *testing.T) {
 		if refused, said := commit(t, "tests/x.txt", secrets["Stripe"]+" // not a secret"); refused {
 			t.Error(said)

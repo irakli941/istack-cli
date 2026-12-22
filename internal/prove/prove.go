@@ -4,6 +4,9 @@ package prove
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,10 +22,34 @@ import (
 
 const proofs = "proofs"
 
+// proof is what a run that proved something leaves for the merge.
+type proof struct {
+	Command string
+	Files   []string // the test and the fix
+	Change  string   // the fingerprint of what the branch did to them
+}
+
+// fingerprint names what a range of commits does to files. It stays the same when the base
+// changes other lines of them.
+func fingerprint(ctx context.Context, root, commits string, files []string) (string, error) {
+	args := []string{"--literal-pathspecs", "diff", "-U0", "--no-renames", "--binary", "--no-color", "--no-ext-diff", commits, "--"}
+	diff, err := git.Output(ctx, root, append(args, files...)...)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.New()
+	for line := range strings.Lines(diff) {
+		if !strings.HasPrefix(line, "@@ ") && !strings.HasPrefix(line, "index ") {
+			_, _ = io.WriteString(sum, line)
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
 // Run runs command with the fix, takes everything but the tests back to where the branch left
-// main, runs it again and puts the fix back. It reports whether the test failed only without
+// base, runs it again and puts the fix back. It reports whether the test failed only without
 // the fix, and remembers that for the merge.
-func Run(ctx context.Context, root string, cfg config.Config, command string, out io.Writer) (bool, error) {
+func Run(ctx context.Context, root string, cfg config.Config, base, command string, out io.Writer) (bool, error) {
 	if len(cfg.Tests) == 0 {
 		return false, fmt.Errorf(`%s has no "tests: <path>" line, so there is no telling the test from the fix`, config.Path)
 	}
@@ -33,7 +60,7 @@ func Run(ctx context.Context, root string, cfg config.Config, command string, ou
 	if err != nil {
 		return false, err
 	}
-	if _, err := git.Fetch(ctx, root, "main"); err != nil {
+	if _, err := git.Fetch(ctx, root, base); err != nil {
 		return false, err
 	}
 	before, err := git.Output(ctx, root, "merge-base", "FETCH_HEAD", "HEAD")
@@ -52,13 +79,17 @@ func Run(ctx context.Context, root string, cfg config.Config, command string, ou
 	if err != nil {
 		return false, err
 	}
-	fix := slices.DeleteFunc(all, func(file string) bool { return slices.Contains(tests, file) })
+	fix := slices.DeleteFunc(slices.Clone(all), func(file string) bool { return slices.Contains(tests, file) })
 	if len(tests) == 0 || len(fix) == 0 {
 		return false, fmt.Errorf("this branch has %d changed tests and %d other changed files. A proof needs both, committed", len(tests), len(fix))
 	}
 
-	log := filepath.Join(os.TempDir(), "istack-prove-"+head[:12]+".log")
-	defer func() { _ = os.Remove(log) }()
+	scratch, err := os.MkdirTemp("", "istack-prove-")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	log := filepath.Join(scratch, "log")
 	try := func(what string) (failed bool, err error) {
 		fmt.Fprintf(out, "> %s: %s\n", what, command)
 		result, err := shell.Quiet(ctx, root, command, log, nil)
@@ -95,7 +126,15 @@ func Run(ctx context.Context, root string, cfg config.Config, command string, ou
 	if err != nil {
 		return false, err
 	}
-	if err := os.WriteFile(filepath.Join(folder, head), []byte(command), 0o600); err != nil {
+	change, err := fingerprint(ctx, root, before+"..HEAD", all)
+	if err != nil {
+		return false, err
+	}
+	data, err := json.Marshal(proof{command, all, change})
+	if err != nil {
+		return false, err
+	}
+	if err := os.WriteFile(filepath.Join(folder, head), data, 0o600); err != nil {
 		return false, err
 	}
 	fmt.Fprintln(out, "proved: it fails without the fix and passes with it. Read the failure above: it should be the bug, not a missing name")
@@ -122,7 +161,8 @@ func without(ctx context.Context, root, commit string, files []string, out io.Wr
 	return run()
 }
 
-// Find returns the command that proved a commit this branch has and base doesn't, or "".
+// Find returns the command that proved the fix on this branch, or "" when nothing did or when
+// the test or the fix changed since.
 func Find(ctx context.Context, root, base string) (string, error) {
 	folder, err := git.Keep(ctx, root, proofs)
 	if err != nil {
@@ -133,8 +173,20 @@ func Find(ctx context.Context, root, base string) (string, error) {
 		return "", err
 	}
 	for commit := range strings.FieldsSeq(commits) {
-		if command, err := os.ReadFile(filepath.Join(folder, commit)); err == nil {
-			return string(command), nil
+		data, err := os.ReadFile(filepath.Join(folder, commit))
+		if err != nil {
+			continue
+		}
+		var p proof
+		if err := json.Unmarshal(data, &p); err != nil {
+			return "", err
+		}
+		change, err := fingerprint(ctx, root, base+"...HEAD", p.Files)
+		if err != nil {
+			return "", err
+		}
+		if change == p.Change {
+			return p.Command, nil
 		}
 	}
 	return "", nil

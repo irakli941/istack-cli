@@ -120,9 +120,9 @@ func mergeRequest(ctx context.Context, p Process, args []string) int {
 	if number < 1 {
 		return p.fail(errors.New("usage: istack merge <number>"))
 	}
-	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
+	return p.inProject(ctx, func(root string, _ config.Config) (bool, error) {
 		result := events.Event{Project: root, Command: "merge", Check: "merge", Result: events.Pass}
-		err := merge.Run(ctx, cfg, checks.Options{Root: root, PR: number, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events})
+		err := merge.Run(ctx, checks.Options{Root: root, PR: number, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events})
 		if refused, ok := errors.AsType[merge.RefusedError](err); ok {
 			result.Result, result.Reason = events.Fail, refused.Why
 			fmt.Fprintf(p.Stdout, "\nNot merged: %s\n", refused.Why)
@@ -136,6 +136,10 @@ func mergeRequest(ctx context.Context, p Process, args []string) int {
 }
 
 func proveFix(ctx context.Context, p Process, args []string) int {
+	base := "main"
+	if len(args) > 1 && args[0] == "--base" {
+		base, args = args[1], args[2:]
+	}
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
@@ -152,10 +156,10 @@ func proveFix(ctx context.Context, p Process, args []string) int {
 		command = strings.Join(quoted, " ")
 	}
 	if strings.TrimSpace(command) == "" {
-		return p.fail(errors.New("usage: istack prove <command that runs the test>"))
+		return p.fail(errors.New("usage: istack prove [--base <branch>] <command that runs the test>"))
 	}
 	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
-		return prove.Run(ctx, root, cfg, command, p.Stdout)
+		return prove.Run(ctx, root, cfg, base, command, p.Stdout)
 	})
 }
 

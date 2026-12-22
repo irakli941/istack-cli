@@ -75,7 +75,7 @@ func Run(ctx context.Context, cfg config.Config, o Options) (bool, error) {
 func now() string { return time.Now().UTC().Format("2006-01-02 15:04 UTC") }
 
 func (r *run) pullRequest(ctx context.Context) error {
-	request, err := pull.View(ctx, r.Root, r.PR, r.Stderr)
+	request, err := pull.View(ctx, r.Root, r.PR, pull.ForRules, r.Stderr)
 	if err != nil {
 		return err
 	}

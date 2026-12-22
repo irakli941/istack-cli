@@ -4,6 +4,7 @@
 package doctor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -141,7 +142,9 @@ func (p push) try(ctx context.Context, root string) error {
 	return nil
 }
 
-// try stages one file in a repository of its own and runs the project's hook there.
+// try stages one file in a repository of its own and runs the project's hook there. A step the
+// project added to the hook can fail there for want of the project's files, so only a refusal
+// that says so counts.
 func (c commit) try(ctx context.Context, root string) error {
 	dir, err := os.MkdirTemp("", "istack-doctor-")
 	if err != nil {
@@ -159,10 +162,11 @@ func (c commit) try(ctx context.Context, root string) error {
 	cmd := exec.CommandContext(ctx, filepath.Join(root, filepath.FromSlash(preCommit)))
 	cmd.Dir = dir
 	cmd.Env = git.Environ()
-	err = cmd.Run()
+	said, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
-	switch refused := errors.As(err, &exit); {
-	case err != nil && !refused:
+	ended := errors.As(err, &exit)
+	switch refused := ended && bytes.Contains(said, []byte("Refused")); {
+	case err != nil && !ended:
 		return fmt.Errorf("%s: can't run it: %w", preCommit, err)
 	case c.refuse && !refused:
 		return fmt.Errorf("%s: let %s into a commit", preCommit, c.what)

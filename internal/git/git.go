@@ -75,7 +75,8 @@ func Keep(ctx context.Context, dir string, parts ...string) (string, error) {
 
 // Clean fails when the checkout holds anything that is not committed, new files included.
 func Clean(ctx context.Context, dir string) error {
-	changes, err := Output(ctx, dir, "status", "--porcelain")
+	// Said out loud, because a user can hide new files in their own settings.
+	changes, err := Output(ctx, dir, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return err
 	}

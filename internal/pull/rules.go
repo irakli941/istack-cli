@@ -32,8 +32,9 @@ var (
 	noFailingTest = regexp.MustCompile(`(?m)^No failing test` + reason)
 	guardsChanged = regexp.MustCompile(`(?m)^Guards changed` + reason)
 	reviewSection = regexp.MustCompile(`(?ms)^## Review[ \t]*$(.*?)(?:^## |\z)`)
-	reviewed      = regexp.MustCompile(`(?im)^(?:[-*] (?:fixed|later|dismissed)` + reason + `|(?:[-*] )?no findings\b)`)
-	openFinding   = regexp.MustCompile(`(?im)^[-*] open\b.*`)
+	finding       = regexp.MustCompile(`(?m)^(?:[-*+]|\d+[.)])[ \t]+.*`)
+	answered      = regexp.MustCompile(`(?i)^\S+[ \t]+(?:fixed|later|dismissed)` + reason)
+	noFindings    = regexp.MustCompile(`(?im)^(?:[-*+][ \t]+)?no findings[ \t]*(?:[.:;,(].*)?$`)
 )
 
 // The files every project's own guards live in.
@@ -57,6 +58,10 @@ var switchedOff = regexp.MustCompile(strings.Join([]string{
 	`#!?\[allow\(`,
 	`@SuppressWarnings`,
 }, "|"))
+
+// The start of one test, in the languages people use. A name after a dot is a method, such as
+// a regular expression's test().
+var oneTest = regexp.MustCompile(`(?:^|[^.\w])(?:it|test)(?:\.each\b.*?\))?\(|\bfunc Test\w|\bdef test_|@(?:Parameterized)?Test\b|#\[(?:\w+::)?test\b`)
 
 // change is a pull request's text and its diff against the base branch.
 type change struct {
@@ -101,7 +106,7 @@ func Screens(ctx context.Context, root string, cfg config.Config, number int, st
 	if len(cfg.Screens) == 0 {
 		return Verdict{"screens", true, "no screens listed in " + config.Path}
 	}
-	r, err := View(ctx, root, number, stderr)
+	r, err := View(ctx, root, number, ForRules, stderr)
 	var verdicts []Verdict
 	if err == nil {
 		verdicts, err = Rules(ctx, root, cfg, r)
@@ -115,7 +120,7 @@ func Screens(ctx context.Context, root string, cfg config.Config, number int, st
 
 // changed lists the files under paths the pull request changes, all of them without paths.
 func (c change) changed(filter string, paths ...string) ([]string, error) {
-	args := []string{"diff", "--name-only", "-z", "-M", "--diff-filter=" + filter, c.base + "...HEAD", "--"}
+	args := []string{"diff", "--name-only", "-z", "-M90%", "--diff-filter=" + filter, c.base + "...HEAD", "--"}
 	out, err := git.Output(c.ctx, c.root, append(args, paths...)...)
 	return git.Paths(out), err
 }
@@ -152,11 +157,13 @@ func (c change) review() (bool, string, error) {
 	if match := reviewSection.FindStringSubmatch(c.text); match != nil {
 		section = match[1]
 	}
-	if open := openFinding.FindString(section); open != "" {
-		return false, "a finding has no answer yet: " + strings.TrimSpace(open), nil
+	findings := finding.FindAllString(section, -1)
+	for _, line := range findings {
+		if !answered.MatchString(line) && !noFindings.MatchString(line) {
+			return false, `a finding has no answer yet. Start it with "fixed:", "later:" or "dismissed:": ` + strings.TrimSpace(line), nil
+		}
 	}
-	answers := len(reviewed.FindAllString(section, -1))
-	if answers == 0 {
+	if len(findings) == 0 && !noFindings.MatchString(section) {
 		return false, `run /code-review, then answer each finding under "## Review" in the PR body: "- fixed: <what>", "- later: <what, and where it is written down>" or "- dismissed: <what, and why>". With none, write "No findings"`, nil
 	}
 	return true, "every finding is answered in the PR body", nil
@@ -176,7 +183,15 @@ func (c change) provenFix() (bool, string, error) {
 	case noFailingTest.MatchString(c.text):
 		return true, "no failing test, explained in the PR body", nil
 	}
-	return false, `show that the test catches the bug: istack prove <command that runs it>. If no test can, write "No failing test: <why>" in the PR body`, nil
+	return false, `show that the test catches the bug: istack prove ` + c.onto() + `<command that runs it>. Do it again when the test or the fix changes. If no test can, write "No failing test: <why>" in the PR body`, nil
+}
+
+// onto is the option that tells istack prove about a base that isn't main.
+func (c change) onto() string {
+	if c.Base == "main" {
+		return ""
+	}
+	return "--base " + c.Base + " "
 }
 
 // guards: a change that loosens what checks the code says so.
@@ -192,11 +207,26 @@ func (c change) guards() (bool, string, error) {
 	for _, file := range deleted {
 		loosened = append(loosened, file+" (deleted)")
 	}
-	off, err := c.switchedOff()
+	tests, err := c.count(oneTest, c.cfg.Tests...)
 	if err != nil {
 		return false, "", err
 	}
-	loosened = append(loosened, off...)
+	total := 0
+	for _, n := range tests {
+		total += n
+	}
+	if total < 0 {
+		loosened = append(loosened, fmt.Sprintf("%d fewer tests", -total))
+	}
+	off, err := c.count(switchedOff, ".", ":(exclude)*.md")
+	if err != nil {
+		return false, "", err
+	}
+	for _, way := range slices.Sorted(maps.Keys(off)) {
+		if off[way] > 0 {
+			loosened = append(loosened, fmt.Sprintf("%q added %d×", way, off[way]))
+		}
+	}
 	switch {
 	case len(loosened) == 0:
 		return true, "no check was loosened", nil
@@ -206,10 +236,11 @@ func (c change) guards() (bool, string, error) {
 	return false, `write "Guards changed: <why>" in the PR body for ` + strings.Join(loosened, ", "), nil
 }
 
-// switchedOff lists the ways to skip a test or a lint rule that the pull request adds more of
-// than it takes away, so moving a line is no change.
-func (c change) switchedOff() ([]string, error) {
-	diff, err := git.Output(c.ctx, c.root, "diff", "-U0", "--no-color", "--no-ext-diff", c.base+"...HEAD", "--", ".", ":(exclude)*.md")
+// count finds each match of what in the changed lines under paths: how many more the pull
+// request adds than it takes away, so moving a line is no change.
+func (c change) count(what *regexp.Regexp, paths ...string) (map[string]int, error) {
+	args := []string{"diff", "-U0", "--no-color", "--no-ext-diff", c.base + "...HEAD", "--"}
+	diff, err := git.Output(c.ctx, c.root, append(args, paths...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -222,20 +253,14 @@ func (c change) switchedOff() ([]string, error) {
 		case strings.HasPrefix(line, "@@"):
 			inHunk = true
 		case inHunk && line[0] == '+':
-			for _, way := range switchedOff.FindAllString(line, -1) {
-				count[way]++
+			for _, match := range what.FindAllString(line[1:], -1) {
+				count[match]++
 			}
 		case inHunk && line[0] == '-':
-			for _, way := range switchedOff.FindAllString(line, -1) {
-				count[way]--
+			for _, match := range what.FindAllString(line[1:], -1) {
+				count[match]--
 			}
 		}
 	}
-	var added []string
-	for _, way := range slices.Sorted(maps.Keys(count)) {
-		if count[way] > 0 {
-			added = append(added, fmt.Sprintf("%q added %d×", way, count[way]))
-		}
-	}
-	return added, nil
+	return count, nil
 }
