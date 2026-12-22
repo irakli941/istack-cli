@@ -664,6 +664,11 @@ func TestQuietOutput(t *testing.T) {
 			t.Errorf("the log holds %q", got)
 		}
 	})
+	t.Run("counts the warnings of a check that passes and says where they are", func(t *testing.T) {
+		r := level2Repo(t, "check lint: echo '3:1 warning x'; echo 'WARN y'; echo '0 errors, 2 warnings'\ncheck test: echo '4 pages, 0 problems, 0 warnings'; echo no warnings\n")
+		code, out := r.istack("check")
+		expect(t, code, out, cli.OK, "\npass, 0s. 3 lines mention a warning: "+r.path(".git/istack-logs/lint.log")+"\n", "echo no warnings\npass, 0s\n")
+	})
 	t.Run("shows the end of a check that fails and where the rest is", func(t *testing.T) {
 		r := level2Repo(t, "check lint: true\ncheck test: seq 1 300; exit 1\n")
 		code, out := r.istack("check")
@@ -736,13 +741,23 @@ func TestDoctorLevel2(t *testing.T) {
 	}
 }
 
+// tryCommit commits what is staged, with the hooks, and returns what git said.
+func (p *request) tryCommit() (string, error) {
+	cmd := exec.Command("git", "commit", "--quiet", "--message", "x")
+	cmd.Dir = p.dir
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
 func TestPreCommitHook(t *testing.T) {
 	letters := strings.Repeat("aB3d", 30)
 	hex := strings.Repeat("0123456789abcdef", 4)
 	// Put together here, so this file holds nothing that looks like a key.
 	secrets := map[string]string{
 		"Anthropic": "sk-" + "ant-api03-" + letters[:40], "OpenAI": "sk-" + "proj-" + letters[:40],
-		"Stripe": "sk_" + "live_" + letters[:24], "a Stripe webhook": "whsec" + "_" + letters[:32],
+		"an OpenAI service account": "sk-" + "svcacct-" + letters[:40], "an OpenAI admin": "sk-" + "admin-" + letters[:40],
+		"a database": "postgresql" + "://app:" + letters[:12] + "@db.acme.io:5432/app",
+		"Stripe":     "sk_" + "live_" + letters[:24], "a Stripe webhook": "whsec" + "_" + letters[:32],
 		"GitHub": "gh" + "p_" + letters[:36], "a fine-grained GitHub token": "github" + "_pat_" + letters[:40],
 		"AWS": "AK" + "IA" + "ABCDEFGH12345678", "Google": "AI" + "za" + letters[:35], "Slack": "xox" + "b-" + letters[:30],
 		"Shopify": "shp" + "at_" + hex[:32], "Meta": "EA" + "A" + letters[:100], "npm": "npm" + "_" + letters[:36],
@@ -754,10 +769,8 @@ func TestPreCommitHook(t *testing.T) {
 		p.git("config", "core.hooksPath", ".githooks")
 		p.write(file, text+"\n")
 		p.git("add", "--all", "--force")
-		cmd := exec.Command("git", "commit", "--quiet", "--message", "x")
-		cmd.Dir = p.dir
-		out, err := cmd.CombinedOutput()
-		return err != nil, string(out)
+		said, err := p.tryCommit()
+		return err != nil, said
 	}
 	for name, secret := range secrets {
 		t.Run("refuses a key of "+name+" and doesn't print it", func(t *testing.T) {
@@ -767,13 +780,62 @@ func TestPreCommitHook(t *testing.T) {
 			}
 		})
 	}
-	for file, refuse := range map[string]bool{".env": true, "app/.env.local": true, ".env.example": false, "café/.env": true, "café/.env.example": false, "src/.environment": false} {
+	for file, refuse := range map[string]bool{
+		".env": true, "app/.env.local": true, ".env.example": false, "café/.env": true, "café/.env.example": false, "src/.environment": false,
+		".env-prod": true, ".env_prod": true, ".env-example": false, ".envrc": false, ".env.d/a.txt": false,
+	} {
 		t.Run(fmt.Sprintf("a file named %s, refused: %v", file, refuse), func(t *testing.T) {
 			if refused, said := commit(t, file, "KEY=1"); refused != refuse {
 				t.Errorf("refused %v, said\n%s", refused, said)
 			}
 		})
 	}
+	for _, url := range []string{
+		"postgres" + "://postgres:postgres@localhost:5432/app", "postgres" + "://postgres:postgres@127.0.0.1:5432/app",
+		"mysql" + "://root:rootroot@db:3306/app", "postgres" + "://app:${DB_PASSWORD}@db.acme.io/app",
+		"postgres" + "://user:password@db.example.com/app", "postgres" + "://db.acme.io/app",
+	} {
+		t.Run("lets a database address without a real password through: "+url, func(t *testing.T) {
+			if refused, said := commit(t, "src/db.txt", url); refused {
+				t.Error(said)
+			}
+		})
+	}
+	utf16 := strings.Join(strings.Split("name\n"+secrets["Stripe"]+"\n", ""), "\x00") + "\x00"
+	for name, text := range map[string]string{"with a zero byte": "\x00\n" + secrets["Stripe"], "in UTF-16": "\xff\xfe" + utf16} {
+		t.Run("finds a key in a file "+name, func(t *testing.T) {
+			if refused, said := commit(t, "dump.txt", text); !refused {
+				t.Error("let it through: " + said)
+			}
+		})
+	}
+	t.Run("finds a key in a file git is told not to compare", func(t *testing.T) {
+		p := newRequest(t)
+		p.git("config", "core.hooksPath", ".githooks")
+		p.write(".gitattributes", "*.lock -diff\n")
+		p.write("a.lock", secrets["Stripe"]+"\n")
+		p.git("add", "--all")
+		if out, err := p.tryCommit(); err == nil {
+			t.Error("let it through: " + out)
+		}
+	})
+	t.Run("finds a key and a .env in files that replace a link", func(t *testing.T) {
+		for file, text := range map[string]string{"linked.txt": secrets["Stripe"], ".env": "A=1"} {
+			p := newRequest(t)
+			if err := os.Symlink("README.md", p.path(file)); err != nil {
+				t.Fatal(err)
+			}
+			p.git("add", "--all", "--force")
+			p.git("commit", "--quiet", "--message", "a link")
+			p.git("config", "core.hooksPath", ".githooks")
+			p.remove(file)
+			p.write(file, text+"\n")
+			p.git("add", "--all", "--force")
+			if out, err := p.tryCommit(); err == nil {
+				t.Errorf("let %s through: %s", file, out)
+			}
+		}
+	})
 	t.Run("finds a key after a line that isn't UTF-8", func(t *testing.T) {
 		t.Setenv("LC_ALL", "en_US.UTF-8")
 		if refused, said := commit(t, "src/latin.txt", "caf\xe9 line\n"+secrets["Stripe"]); !refused {
@@ -788,10 +850,8 @@ func TestPreCommitHook(t *testing.T) {
 		p.write("a.pdf", "x\n")
 		p.write("z.txt", secrets["Stripe"]+"\n")
 		p.git("add", "--all")
-		cmd := exec.Command("git", "commit", "--quiet", "--message", "x")
-		cmd.Dir = p.dir
-		if out, err := cmd.CombinedOutput(); err == nil {
-			t.Error("let it through: " + string(out))
+		if out, err := p.tryCommit(); err == nil {
+			t.Error("let it through: " + out)
 		}
 	})
 	t.Run("lets a made-up key through when its line says so", func(t *testing.T) {

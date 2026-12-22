@@ -10,6 +10,10 @@
   "permissions": {
     "deny": [
       "Bash(git * --no-verify*)",
+      "Bash(git commit -n*)",
+      "Bash(git commit * -n*)",
+      "Bash(git commit -an*)",
+      "Bash(git commit * -an*)",
       "Bash(git push --force*)",
       "Bash(git push * --force*)",
       "Bash(git push -f*)",

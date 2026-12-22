@@ -66,7 +66,7 @@ guards: .golangci.yml
 ```
 
 - `istack: 2` is the rules level the project was written for. See [Updates never fail a passing project](#updates-never-fail-a-passing-project).
-- `check <name>: <command>` is one check. The command is any shell command and runs from the root of the project. A project must have a check named `lint` and a check named `test`.
+- `check <name>: <command>` is one check. The command is any shell command and runs from the root of the project. Write the command itself, not the name of a script that holds it, such as one in `package.json`: changing this file needs a reason in the pull request, and changing that one doesn't. A project must have a check named `lint` and a check named `test`.
 - `format: <command>` is the formatter. `istack format-edited` runs it with the edited file as its last argument. It formats files of the project the session is in, its worktrees included, and never runs another repository's formatter.
 - `tests: <path>` is where the tests are: a folder such as `test`, or a pattern such as `*_test.go`. Level 2 needs at least one.
 - `screens: <path>` is a file or folder that people see.
@@ -74,9 +74,11 @@ guards: .golangci.yml
 
 `tests`, `screens` and `guards` can each have more than one line. A path is a [git pathspec](https://git-scm.com/docs/gitglossary#def_pathspec).
 
+`istack merge` tests the newest `main` with the packages that are installed. When your tools don't install them by themselves, make that the first check, such as `check packages: pnpm install --frozen-lockfile`.
+
 `istack check` skips a command that still holds a `{{BLANK}}` from the template and says so in the summary. At level 2 a check can also skip itself: it ends with exit code 77, and its last line of output says why. It stays skipped for `istack merge` until `istack check` runs again. `lint` and `test` can't skip.
 
-At level 2 a check that passes prints one line. A check that fails prints the last 100 lines of its output and the path of the whole log, so the reason is what Claude reads and not the 2,000 lines above it.
+At level 2 a check that passes prints one line. When its output has warnings, that line counts them and names the log. A check that fails prints the last 100 lines of its output and the path of the whole log, so the reason is what Claude reads and not the 2,000 lines above it.
 
 At most two `istack check` runs go at once on one machine. A third run waits. Each run holds a local port, 24391 or 24392, until it ends. Set `ISTACK_PLACES` to a list of ports, such as `ISTACK_PLACES=24393`, to change the limit.
 
@@ -137,7 +139,7 @@ Problems fail the check. Warnings don't, because time passing must not block an 
 ## What `istack doctor` checks
 
 - `.githooks/pre-push` refuses a push to `main` and a push that deletes it, and lets a push to a branch named `main-menu` through. The hook decides in plain `sh`, so it refuses on a machine without `istack` too.
-- At level 2, `.githooks/pre-commit` refuses a commit with a secret key or a `.env` file, and lets an ordinary line through. It must print `Refused` when it does. A step of your own goes at the end of the hook.
+- At level 2, `.githooks/pre-commit` refuses a commit with a secret key or a `.env` file, and lets an ordinary line through. The template's hook knows the keys of common services and a database address with a password in it, in text and binary files. It must print `Refused` when it does. A step of your own goes at the end of the hook.
 - `core.hooksPath` is `.githooks`, so git runs those hooks.
 - A `SessionStart` hook in `.claude/settings.json` sets `core.hooksPath`, so a fresh clone gets the hooks in its first session.
 - The deny list in `.claude/settings.json` holds these ten rules, word for word:
