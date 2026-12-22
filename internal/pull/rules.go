@@ -215,7 +215,10 @@ func (c change) guards() (bool, string, error) {
 	for _, n := range tests {
 		total += n
 	}
-	if total < 0 {
+	switch {
+	case total == -1:
+		loosened = append(loosened, "1 fewer test")
+	case total < 0:
 		loosened = append(loosened, fmt.Sprintf("%d fewer tests", -total))
 	}
 	off, err := c.count(switchedOff, ".", ":(exclude)*.md")

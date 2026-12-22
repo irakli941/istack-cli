@@ -467,6 +467,16 @@ func TestPullRequestRules(t *testing.T) {
 			p.write("tests/a.js", "it('adds one', f)\nif (/x/.test(y)) f()\n")
 			p.commit("x")
 		}, "for 2 fewer tests"},
+		{"one test fewer", func(p *request) {
+			p.git("checkout", "--quiet", "main")
+			p.write("tests/a.js", "it('adds', f)\nit('removes', f)\n")
+			p.commit("two tests")
+			p.git("push", "--quiet", "origin", "main")
+			p.git("checkout", "--quiet", "work")
+			p.git("merge", "--quiet", "main")
+			p.write("tests/a.js", "it('adds', f)\n")
+			p.commit("x")
+		}, "for 1 fewer test\n"},
 		{"a skipped test", func(p *request) { p.write("tests/a.js", "it.skip('works')\n"); p.commit("x") }, `"it.skip" added 1×`},
 		{"a silenced lint rule", func(p *request) { p.write("src/a.js", "// eslint-disable-next-line\n"); p.commit("x") }, `"eslint-disable" added 1×`},
 		{"the same words in a page", func(p *request) { p.write("docs/a.md", "never write eslint-disable\n"); p.commit("x") }, "- pass guards"},
@@ -761,7 +771,6 @@ func TestPreCommitHook(t *testing.T) {
 		"GitHub": "gh" + "p_" + letters[:36], "a fine-grained GitHub token": "github" + "_pat_" + letters[:40],
 		"AWS": "AK" + "IA" + "ABCDEFGH12345678", "Google": "AI" + "za" + letters[:35], "Slack": "xox" + "b-" + letters[:30],
 		"Shopify": "shp" + "at_" + hex[:32], "Meta": "EA" + "A" + letters[:100], "npm": "npm" + "_" + letters[:36],
-		"a private key": "-----BEGIN RSA " + "PRIVATE KEY-----",
 	}
 	commit := func(t *testing.T, file, text string) (refused bool, said string) {
 		t.Helper()
@@ -782,7 +791,7 @@ func TestPreCommitHook(t *testing.T) {
 	}
 	for file, refuse := range map[string]bool{
 		".env": true, "app/.env.local": true, ".env.example": false, "café/.env": true, "café/.env.example": false, "src/.environment": false,
-		".env-prod": true, ".env_prod": true, ".env-example": false, ".envrc": false, ".env.d/a.txt": false,
+		".env-prod": true, ".env_prod": true, ".env-example": false, ".envrc": false, ".env.d/prod": true, ".env copy": true, ".env~": true, ".env1": true, "src/a.env.ts": false,
 	} {
 		t.Run(fmt.Sprintf("a file named %s, refused: %v", file, refuse), func(t *testing.T) {
 			if refused, said := commit(t, file, "KEY=1"); refused != refuse {
@@ -790,13 +799,76 @@ func TestPreCommitHook(t *testing.T) {
 			}
 		})
 	}
-	for _, url := range []string{
-		"postgres" + "://postgres:postgres@localhost:5432/app", "postgres" + "://postgres:postgres@127.0.0.1:5432/app",
-		"mysql" + "://root:rootroot@db:3306/app", "postgres" + "://app:${DB_PASSWORD}@db.acme.io/app",
-		"postgres" + "://user:password@db.example.com/app", "postgres" + "://db.acme.io/app",
+	password := letters[:12]
+	for _, line := range []string{
+		"postgres" + "://app:P@ss" + password + "@db.acme.io/app", "postgres" + "://app:" + password + "@localhost.acme.io/app",
+		"postgres" + "://app:" + password + "@example.com.acme.io/app", "mysql2" + "://app:" + password + "@db.acme.io/app",
+		"sqlserver" + "://app:" + password + "@db.acme.io", "postgresql+asyncpg" + "://app:" + password + "@db.acme.io/app",
+		"postgres" + "://app:" + password + "@[2001:db8::1]:5432/app",
+		"postgres" + "://app:" + password + "@pg.prod.svc.cluster.local:5432/app", "postgres" + "://app:ab,cd{9@db.acme.io/x",
+		"postgres" + "://app:$ecret9Pw@db.acme.io/x", "mongodb" + "://app:" + password + "@a.acme.io:27017,b.acme.io:27017/x", "redis" + "://:" + password + "@cache.acme.io:6379",
 	} {
-		t.Run("lets a database address without a real password through: "+url, func(t *testing.T) {
-			if refused, said := commit(t, "src/db.txt", url); refused {
+		t.Run("refuses a database address: "+line, func(t *testing.T) {
+			if refused, said := commit(t, "src/db.txt", line); !refused {
+				t.Error("let it through: " + said)
+			}
+		})
+	}
+	for _, line := range []string{
+		"postgres" + "://postgres:postgres@localhost:5432/app", "postgres" + "://postgres:postgres@127.0.0.1:5432/app",
+		"postgres" + "://postgres:postgres@0.0.0.0:5432/app", "postgres" + "://postgres:postgres@[::1]:5432/app",
+		"postgres" + "://postgres:postgres@pg.default.svc.cluster.local/app", "mysql" + "://root:rootroot@db:3306/app",
+		"postgres" + "://user:password@db.example.com/app", "postgres" + "://user:password@db.example/app",
+		"postgres" + "://app:${DB_PASSWORD}@db.acme.io/app", "postgres" + "://app:$DB_PASSWORD@db.acme.io/app",
+		"postgres" + "://postgres:hunter2hunter@localhost/app.db", "mongodb" + "://app:hunter2hunter@db.example.com/app.users",
+		"Use " + "postgres" + "://app:hunter2hunter@db.example.com.", "postgres" + "://app:hunter2hunter@localhost",
+		"postgres" + "://app:%(password)s@db.acme.io/x", "postgres" + "://app:$(pw)@db.acme.io/x", "postgres" + "://app:$dbPass@db.acme.io/x",
+		"postgres" + "://app:{{ .Values.pw }}@db.acme.io/x", "postgres" + "://app:{{pw}}@db.acme.io/x",
+		"postgres" + "://%s:%s@db.acme.io/app", "postgres" + "://app:[YOUR-PASSWORD]@db.acme.io/app",
+		"postgres" + "://app:****@db.acme.io/app", "postgres" + "://db.acme.io/app",
+		`{"redis":"` + "redis" + `://localhost:6379","email":"ops@acme.io"}`, "redis" + "://cache:6379,ops@acme.io",
+		".task-admin-permission-settings-page { color: red }",
+		`const header = "-----BEGIN RSA ` + `PRIVATE KEY-----"`,
+	} {
+		t.Run("lets through: "+line, func(t *testing.T) {
+			if refused, said := commit(t, "src/db.txt", line); refused {
+				t.Error(said)
+			}
+		})
+	}
+	header := "-----BEGIN RSA " + "PRIVATE KEY-----"
+	for name, text := range map[string]string{
+		"on lines of its own": header + "\n" + letters[:64], "with Windows line ends": header + "\r\n" + letters[:64],
+		"that is locked": header + "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n" + letters[:64],
+		"on one line":    `key = "` + header + `\n` + letters[:64] + `"`, "indented": "  key: |\n    " + header + "\n    " + letters[:64],
+	} {
+		t.Run("refuses a private key "+name, func(t *testing.T) {
+			if refused, said := commit(t, "src/key.txt", text); !refused {
+				t.Error("let it through: " + said)
+			}
+		})
+	}
+	t.Run("refuses a private key put where a stand-in was", func(t *testing.T) {
+		p := newRequest(t)
+		p.git("config", "core.hooksPath", ".githooks")
+		end := "-----END RSA " + "PRIVATE KEY-----"
+		p.write("key.pem", header+"\nREPLACE_ME\n"+end+"\n")
+		p.git("add", "--all")
+		if out, err := p.tryCommit(); err != nil {
+			t.Fatal("refused the stand-in: " + out)
+		}
+		p.write("key.pem", header+"\n"+letters[:64]+"\n"+end+"\n")
+		p.git("add", "--all")
+		if out, err := p.tryCommit(); err == nil {
+			t.Error("let the key through: " + out)
+		}
+	})
+	for name, text := range map[string]string{
+		"a certificate after a made-up key": header + " not a secret\n" + "-----END RSA " + "PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\n" + letters[:64],
+		"a line of slashes after a header":  `const h = "` + header + "\"\n" + strings.Repeat("/", 48),
+	} {
+		t.Run("lets through "+name, func(t *testing.T) {
+			if refused, said := commit(t, "src/key.txt", text); refused {
 				t.Error(said)
 			}
 		})
