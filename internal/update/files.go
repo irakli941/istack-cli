@@ -3,9 +3,11 @@ package update
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,16 +57,14 @@ type entry struct{ mode, blob string }
 // files is what an update looks at in one commit, by path.
 type files map[string]entry
 
-// Files brings the template's newest files into the project at root, on a branch of its own that
-// starts from the newest main. It commits nothing. It reports false when the project and istack
-// changed the same lines, so someone has to settle them.
+// Files brings the template's newest files into the project at root. They land in a worktree of
+// their own, on a new branch that starts from the newest main, so the checkout someone is working
+// in is never touched. It commits nothing. It reports false when something is left to settle,
+// because the project and istack changed the same lines.
 //
 // git does the merge, from three versions of each file: the template's that the project started
 // from, the template's newest, and the project's own. So what the project changed stays.
 func Files(ctx context.Context, root, version string, t Template, out io.Writer) (settled bool, err error) {
-	if err := git.Clean(ctx, root); err != nil {
-		return false, err
-	}
 	main, err := git.Fetch(ctx, root, "main")
 	if err != nil {
 		return false, err
@@ -73,18 +73,19 @@ func Files(ctx context.Context, root, version string, t Template, out io.Writer)
 		return false, err
 	}
 	u := updater{ctx, root}
-	base, next, err := u.versions(main, t.Commit)
+	v, err := u.versions(main, t.Commit)
 	if err != nil {
 		return false, err
 	}
-	if sameFiles(base, next) {
+	if maps.Equal(v.base, v.next) {
 		fmt.Fprintf(out, "This project has every file of istack %s\n", version)
+		t.skipped(v, out)
 		return true, nil
 	}
-	if err := u.record(base, next, main, version, t.Commit); err != nil {
+	if err := u.record(v, main, version, t.Commit); err != nil {
 		return false, err
 	}
-	change, err := u.commits(base, next, "istack "+version)
+	change, err := u.commits(v, "istack "+version)
 	if err != nil {
 		return false, err
 	}
@@ -93,13 +94,29 @@ func Files(ctx context.Context, root, version string, t Template, out io.Writer)
 	if _, released := number(version); !released {
 		branch = "istack-" + t.Commit[:9]
 	}
-	if _, err := git.Output(ctx, root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
-		return false, fmt.Errorf("the branch %s is there already, from an earlier update. Finish it, or delete it and try again: git branch -D %s", branch, branch)
-	}
-	if err := u.apply(branch, main, change); err != nil {
+	place, err := u.worktree(branch, main)
+	if err != nil {
 		return false, err
 	}
-	return u.report(branch, version, out)
+	there := updater{ctx, place}
+	open, err := there.put(change)
+	if err == nil {
+		err = there.report(open, branch, version, change, out)
+	}
+	if err != nil {
+		return false, errors.Join(err, u.remove(place, branch))
+	}
+	t.skipped(v, out)
+	return len(open) == 0, nil
+}
+
+// versions are the two sides of an update: the template's files as the project started from
+// them, and as they are now.
+type versions struct {
+	base, next files
+	// What istack changed in files the project deleted or moved, and the commit it changed from.
+	gone []string
+	from string
 }
 
 type updater struct {
@@ -107,64 +124,67 @@ type updater struct {
 	root string
 }
 
-// versions returns the two sides of the update: the template's files as the project started
-// from them, and as they are now.
-func (u updater) versions(main, newest string) (base, next files, err error) {
+func (u updater) versions(main, newest string) (v versions, err error) {
 	history, err := git.Output(u.ctx, u.root, "rev-list", "--first-parent", newest)
 	if err != nil {
-		return nil, nil, err
+		return v, err
 	}
 	commits := strings.Fields(history)
 	mine, err := u.files(main)
 	if err != nil {
-		return nil, nil, err
+		return v, err
 	}
-	if next, err = u.files(newest); err != nil {
-		return nil, nil, err
+	if v.next, err = u.files(newest); err != nil {
+		return v, err
 	}
 
 	// A project without a record can have parts from several versions, so each file starts from
 	// the version it is closest to.
-	from := ""
-	if _, has := mine[recordPath]; has {
+	_, known := mine[recordPath]
+	if known {
 		text, err := git.Output(u.ctx, u.root, "show", main+":"+recordPath)
 		if err != nil {
-			return nil, nil, err
+			return v, err
 		}
-		from = recorded.FindString(text)
-		if !slices.Contains(commits, from) {
-			return nil, nil, fmt.Errorf("%s names a version this istack doesn't know. If a newer istack wrote it, install that one: %s. Otherwise delete the file, commit, and try again", recordPath, install)
+		v.from = recorded.FindString(text)
+		if !slices.Contains(commits, v.from) {
+			return v, fmt.Errorf("%s names a version this istack doesn't know. If a newer istack wrote it, install that one: %s. Otherwise delete the file, commit, and try again", recordPath, install)
 		}
-		commits = []string{from}
+		commits = []string{v.from}
 	}
 	older := make([]files, len(commits))
 	for i, commit := range commits {
 		if older[i], err = u.files(commit); err != nil {
-			return nil, nil, err
+			return v, err
 		}
 	}
 
-	base = files{}
+	v.base = files{}
 	for path, my := range mine {
 		start, found, err := u.closest(path, my, older)
 		if err != nil {
-			return nil, nil, err
+			return v, err
 		}
-		_, kept := next[path]
+		_, kept := v.next[path]
 		// A file istack no longer has goes away, unless the project made it its own.
 		if found && (kept || start == my) {
-			base[path] = start
+			v.base[path] = start
 		}
 	}
-	if from != "" {
-		for path := range older[0] {
+	if known {
+		for path, old := range older[0] {
 			// The project deleted it, so it stays deleted.
-			if _, has := mine[path]; !has {
-				delete(next, path)
+			if _, has := mine[path]; has {
+				continue
 			}
+			if now, kept := v.next[path]; kept && now != old {
+				v.gone = append(v.gone, path)
+			}
+			delete(v.next, path)
 		}
+		slices.Sort(v.gone)
 	}
-	return base, next, nil
+	return v, nil
 }
 
 // files lists what an update looks at in a commit.
@@ -235,42 +255,30 @@ func (u updater) different(a, b string) (int, error) {
 	return total, nil
 }
 
-func sameFiles(a, b files) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for path, e := range a {
-		if b[path] != e {
-			return false
-		}
-	}
-	return true
-}
-
 // record adds the file that names the version to the update itself.
-func (u updater) record(base, next files, main, version, commit string) error {
+func (u updater) record(v versions, main, version, commit string) error {
 	text := fmt.Sprintf("# `istack update` writes this file and starts from it the next time.\nistack %s, files of %s\n", version, commit)
 	blob, err := u.git("", text, "hash-object", "-w", "--stdin")
 	if err != nil {
 		return err
 	}
 	if old, err := git.Output(u.ctx, u.root, "rev-parse", "--verify", "--quiet", main+":"+recordPath); err == nil {
-		base[recordPath] = entry{"100644", old}
+		v.base[recordPath] = entry{"100644", old}
 	}
-	next[recordPath] = entry{"100644", blob}
+	v.next[recordPath] = entry{"100644", blob}
 	return nil
 }
 
 // commits writes both versions as commits that no branch holds, and returns the second: its
 // change is the update.
-func (u updater) commits(base, next files, message string) (string, error) {
+func (u updater) commits(v versions, message string) (string, error) {
 	folder, err := os.MkdirTemp("", "istack-update-")
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = os.RemoveAll(folder) }()
 	commit := ""
-	for i, version := range []files{base, next} {
+	for i, version := range []files{v.base, v.next} {
 		index := filepath.Join(folder, fmt.Sprintf("index-%d", i))
 		var list strings.Builder
 		for path, e := range version {
@@ -294,109 +302,158 @@ func (u updater) commits(base, next files, message string) (string, error) {
 	return commit, nil
 }
 
-// apply starts the branch and puts the change in it, staged. When that fails, the checkout goes
-// back to where it was.
-func (u updater) apply(branch, main, change string) error {
-	before, err := git.Output(u.ctx, u.root, "rev-parse", "HEAD")
+// worktree makes the branch in a folder beside the project, where the template's CLAUDE.md
+// keeps worktrees.
+func (u updater) worktree(branch, main string) (place string, err error) {
+	listed, err := git.Output(u.ctx, u.root, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
-		return err
+		return "", err
 	}
-	if on, err := git.Output(u.ctx, u.root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
-		before = on
+	// The first is the project's own folder, also when this runs in another worktree.
+	project := strings.TrimPrefix(git.Paths(listed)[0], "worktree ")
+	place = filepath.Join(filepath.Dir(project), filepath.Base(project)+"-worktrees", branch)
+	if _, err := git.Output(u.ctx, u.root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+		return "", fmt.Errorf("the branch %s is there already, from an earlier update. Finish it in %s. Or delete both and try again: git worktree remove --force %s && git branch -D %s", branch, place, place, branch)
 	}
-	// Without the project's own hook, which could fail after the branch is there. And git writes
-	// over a file it ignores unless it is told not to.
-	if _, err := git.Output(u.ctx, u.root, "-c", "core.hooksPath="+os.DevNull, "checkout", "--quiet", "--no-overwrite-ignore", "--no-track", "-b", branch, main); err != nil {
-		return err
+	if _, err := os.Lstat(place); err == nil {
+		return "", fmt.Errorf("%s is there already. Move it away and try again", place)
 	}
-	problem := u.put(change)
-	if problem == nil {
-		return nil
+	// Without the project's own hook, which could fail after the branch is there.
+	if _, err := git.Output(u.ctx, u.root, "-c", "core.hooksPath="+os.DevNull, "worktree", "add", "--quiet", "--no-track", "-b", branch, place, main); err != nil {
+		return "", errors.Join(err, u.remove(place, branch))
 	}
-	back := context.WithoutCancel(u.ctx)
-	for _, step := range [][]string{{"reset", "--quiet", "--hard"}, {"-c", "core.hooksPath=" + os.DevNull, "checkout", "--quiet", before}, {"branch", "--quiet", "-D", branch}} {
-		if _, err := git.Output(back, u.root, step...); err != nil {
-			return errors.Join(problem, err)
-		}
-	}
-	return problem
+	return place, nil
 }
 
-// put merges the change into the files of the checkout. Lines that both sides changed are no
-// error: git marks them and refuses to commit until they are settled.
-func (u updater) put(change string) error {
-	added, err := git.Output(u.ctx, u.root, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", change+"^", change)
-	if err != nil {
-		return err
+// remove takes back what worktree made. A step that finds nothing to take back is no problem.
+func (u updater) remove(place, branch string) error {
+	back := context.WithoutCancel(u.ctx)
+	_, _ = git.Output(back, u.root, "worktree", "remove", "--force", place)
+	_, _ = git.Output(back, u.root, "branch", "--quiet", "-D", branch)
+	_ = os.Remove(filepath.Dir(place)) // Only when it is empty.
+	if _, err := os.Lstat(place); err == nil {
+		return fmt.Errorf("%s is left over. Delete it with: git worktree remove --force %s", place, place)
 	}
-	// A cherry-pick has no --no-overwrite-ignore.
-	ignored, err := git.Output(u.ctx, u.root, append([]string{"ls-files", "--others", "-z", "--"}, literal(git.Paths(added))...)...)
-	if err != nil {
-		return err
-	}
-	if there := git.Paths(ignored); added != "" && len(there) > 0 {
-		return fmt.Errorf("%s is on this machine but not in git, and istack has a file with that name. Move yours away or commit it, then try again", there[0])
-	}
+	return nil
+}
+
+// put merges the change into the worktree, staged, and returns the files left to settle. git
+// marks the lines both sides changed and refuses to commit until someone settled them.
+func (u updater) put(change string) (open []string, err error) {
 	// Without renames, because a new page that looks like one the project deleted is not that page.
 	// Without the answers git remembers from earlier conflicts, because nobody would see them.
 	_, problem := git.Output(u.ctx, u.root, "-c", "rerere.enabled=false", "cherry-pick", "--no-commit", "--strategy-option=no-renames", change)
-	if problem == nil || u.ctx.Err() != nil {
-		return problem
+	if u.ctx.Err() != nil {
+		return nil, problem
 	}
-	marked, err := u.unsettled()
-	if err != nil || len(marked) == 0 {
-		return problem
-	}
-	if slices.Contains(marked, settingsPath) {
-		// With conflict marks in it the file is no JSON, and Claude Code would run without the deny
-		// list. The project's own stays in place, and git still asks for it to be settled.
-		_, err = git.Output(u.ctx, u.root, "checkout", "--quiet", "--ours", "--", settingsPath)
-	}
-	return err
-}
-
-func literal(paths []string) []string {
-	specs := make([]string, len(paths))
-	for i, path := range paths {
-		specs[i] = ":(literal)" + path
-	}
-	return specs
-}
-
-func (u updater) unsettled() ([]string, error) {
-	listed, err := git.Output(u.ctx, u.root, "diff", "--name-only", "--diff-filter=U", "-z")
-	return slices.Compact(git.Paths(listed)), err
-}
-
-func (u updater) report(branch, version string, out io.Writer) (settled bool, err error) {
-	marked, err := u.unsettled()
+	marked, err := git.Output(u.ctx, u.root, "diff", "--name-only", "--diff-filter=U", "-z")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	open = slices.Compact(git.Paths(marked))
+	if problem != nil && len(open) == 0 {
+		return nil, problem
+	}
+
+	// Settings that Claude Code can't read, or that name a key twice, would switch the deny list
+	// or a hook off. Then the project's own stay in place until someone settles them.
+	changed, err := git.Output(u.ctx, u.root, "diff", "--name-only", "HEAD", "--", settingsPath)
+	if err != nil || changed == "" {
+		return open, err
+	}
+	merged, err := os.ReadFile(filepath.Join(u.root, filepath.FromSlash(settingsPath)))
+	if errors.Is(err, os.ErrNotExist) || err == nil && sound(merged) {
+		return open, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if slices.Contains(open, settingsPath) {
+		_, err = git.Output(u.ctx, u.root, "checkout", "--quiet", "--ours", "--", settingsPath)
+	} else {
+		open = append(open, settingsPath)
+		_, err = git.Output(u.ctx, u.root, "checkout", "--quiet", "HEAD", "--", settingsPath)
+	}
+	return open, err
+}
+
+// sound reports whether data is JSON in which no object has a key twice. A reader keeps only
+// the last of the two.
+func sound(data []byte) bool {
+	type object struct {
+		keys    map[string]bool // nil in an array
+		waiting bool            // for the value of a key
+	}
+	var open []object
+	tokens := json.NewDecoder(bytes.NewReader(data))
+	for {
+		token, err := tokens.Token()
+		if err != nil {
+			return errors.Is(err, io.EOF) && json.Valid(data)
+		}
+		if token == json.Delim('}') || token == json.Delim(']') {
+			open = open[:len(open)-1]
+			continue
+		}
+		if len(open) > 0 {
+			if in := &open[len(open)-1]; in.keys != nil {
+				if key, isKey := token.(string); isKey && !in.waiting {
+					if in.keys[key] {
+						return false
+					}
+					in.keys[key], in.waiting = true, true
+					continue
+				}
+				in.waiting = false
+			}
+		}
+		switch token {
+		case json.Delim('{'):
+			open = append(open, object{keys: map[string]bool{}})
+		case json.Delim('['):
+			open = append(open, object{})
+		}
+	}
+}
+
+func (u updater) report(open []string, branch, version, change string, out io.Writer) error {
 	listed, err := git.Output(u.ctx, u.root, "diff", "--cached", "--name-status", "--no-renames", "-z")
 	if err != nil {
-		return false, err
+		return err
 	}
-	fmt.Fprintf(out, "\nThe files of istack %s are on the branch %s. Nothing is committed yet.\n\n", version, branch)
+	fmt.Fprintf(out, "\nThe files of istack %s are in a worktree of their own, on the branch %s:\n%s\nNothing is committed yet, and this checkout is as it was.\n\n", version, branch, u.root)
 	words := map[string]string{"A": "new", "M": "changed", "D": "removed"}
 	fields := git.Paths(listed)
 	for i := 0; i+1 < len(fields); i += 2 {
 		if word, plain := words[fields[i]]; plain {
-			fmt.Fprintf(out, "  %-9s %s\n", word, fields[i+1])
+			printAll(out, word, fields[i+1:i+2])
 		}
 	}
-	for _, path := range marked {
-		fmt.Fprintf(out, "  %-9s %s\n", "settle", path)
+	printAll(out, "settle", open)
+	if len(open) > 0 {
+		fmt.Fprintln(out, "\nsettle: this project and istack changed the same lines. Both are in the file, between <<<<<<< and >>>>>>>. Keep what this project added, and never drop a guard. Then: git add <file>")
 	}
-	fmt.Fprintln(out)
-	if len(marked) > 0 {
-		fmt.Fprintln(out, `Under "settle", this project and istack changed the same lines. Both are in the file, between <<<<<<< and >>>>>>>. Keep what this project added, and never drop a guard. Then: git add <file>`)
-		if slices.Contains(marked, settingsPath) {
-			fmt.Fprintf(out, "%s has this project's version, so the deny list stays on. Add what is new in istack's: git show :3:%s\n", settingsPath, settingsPath)
-		}
+	if slices.Contains(open, settingsPath) {
+		fmt.Fprintf(out, "%s has only this project's lines, so the deny list stays on. Add what is new in istack's: git diff %s^ %s -- %s\n", settingsPath, change[:9], change[:9], settingsPath)
 	}
-	fmt.Fprintln(out, "Read the whole change with: git diff HEAD. A new file this project has no use for can go: it won't come back. Then commit, open a pull request and merge it with istack merge.")
-	return len(marked) == 0, nil
+	fmt.Fprintf(out, "\nIn that folder, read the whole change with: git diff HEAD. A new file this project has no use for can go: it won't come back. Then commit, open a pull request, and merge it with istack merge. When it is merged: git worktree remove %s\n", u.root)
+	return nil
+}
+
+// skipped names what istack changed in files the project no longer has under that name.
+func (t Template) skipped(v versions, out io.Writer) {
+	if len(v.gone) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "\nistack changed these too, and this project deleted or moved them:")
+	printAll(out, "skipped", v.gone)
+	fmt.Fprintf(out, "If one lives on under another name, bring the change there: %s/compare/%s...%s\n", t.URL, v.from[:9], t.Commit[:9])
+}
+
+func printAll(out io.Writer, word string, paths []string) {
+	for _, path := range paths {
+		fmt.Fprintf(out, "  %-9s %s\n", word, path)
+	}
 }
 
 // git runs git with an index of its own and with input, which the shared helper has no use for.

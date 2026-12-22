@@ -56,6 +56,7 @@ type updating struct {
 	program  string
 	release  string
 	execs    [][]string
+	there    *repo // where the update puts the files
 }
 
 func newUpdating(t *testing.T) *updating {
@@ -82,6 +83,7 @@ func newUpdating(t *testing.T) *updating {
 	project.git("remote", "add", "origin", remote)
 
 	u := &updating{repo: project, template: template, release: t.TempDir()}
+	u.there = &repo{t: t, dir: project.dir + "-worktrees/istack-v0.3.0"}
 	u.program = filepath.Join(t.TempDir(), "istack")
 	if err := os.WriteFile(u.program, []byte("the old program"), 0o755); err != nil {
 		t.Fatal(err)
@@ -165,17 +167,17 @@ func (u *updating) updateIn(dir, version string) (int, string) {
 	return code, out.String()
 }
 
-func (u *updating) has(file, want string) {
-	u.t.Helper()
-	if got := u.read(file); got != want {
-		u.t.Errorf("%s holds %q, want %q", file, got, want)
+func (r *repo) has(file, want string) {
+	r.t.Helper()
+	if got := r.read(file); got != want {
+		r.t.Errorf("%s holds %q, want %q", file, got, want)
 	}
 }
 
-func (u *updating) lacks(file string) {
-	u.t.Helper()
-	if _, err := os.Stat(u.path(file)); !errors.Is(err, os.ErrNotExist) {
-		u.t.Errorf("%s is there (%v)", file, err)
+func (r *repo) lacks(file string) {
+	r.t.Helper()
+	if _, err := os.Stat(r.path(file)); !errors.Is(err, os.ErrNotExist) {
+		r.t.Errorf("%s is there (%v)", file, err)
 	}
 }
 
@@ -200,34 +202,31 @@ func TestUpdateFiles(t *testing.T) {
 			u.template.commit("version two")
 
 			code, out := u.update("v0.3.0")
-			expect(t, code, out, cli.OK, "on the branch istack-v0.3.0", "new       .claude/skills/new/SKILL.md", "changed   CLAUDE.md", "removed   .claude/skills/old/SKILL.md")
-			u.has("CLAUDE.md", "rule one, better\n\nrule two\n\nrule three\n\nmy rule four\n\nmy rule five\n")
-			u.has(".claude/skills/new/SKILL.md", "new\n")
-			u.has(".claude/skills/mine/SKILL.md", "mine\n")
-			u.has("README.md", "about my app\n")
-			u.has("docs/hot.md", "where my app stands\n")
-			u.lacks(".claude/skills/old/SKILL.md")
-			u.lacks(".claude/skills/start-project/SKILL.md")
-			if info, err := os.Stat(u.path(".githooks/new-hook")); err != nil || info.Mode()&0o100 == 0 {
+			expect(t, code, out, cli.OK, "on the branch istack-v0.3.0:\n"+u.there.dir, "new       .claude/skills/new/SKILL.md", "changed   CLAUDE.md", "removed   .claude/skills/old/SKILL.md")
+			u.there.has("CLAUDE.md", "rule one, better\n\nrule two\n\nrule three\n\nmy rule four\n\nmy rule five\n")
+			u.there.has(".claude/skills/new/SKILL.md", "new\n")
+			u.there.has(".claude/skills/mine/SKILL.md", "mine\n")
+			u.there.has("README.md", "about my app\n")
+			u.there.has("docs/hot.md", "where my app stands\n")
+			u.there.lacks(".claude/skills/old/SKILL.md")
+			u.there.lacks(".claude/skills/start-project/SKILL.md")
+			if info, err := os.Stat(u.there.path(".githooks/new-hook")); err != nil || info.Mode()&0o100 == 0 {
 				t.Errorf("the new hook can't run: %v %v", info, err)
 			}
-			if on := u.git("branch", "--show-current"); on != "istack-v0.3.0" {
+			if on := u.there.git("branch", "--show-current"); on != "istack-v0.3.0" {
 				t.Errorf("on the branch %q", on)
 			}
-			if u.git("rev-parse", "HEAD") != u.git("rev-parse", "main") {
+			if u.there.git("rev-parse", "HEAD") != u.git("rev-parse", "main") {
 				t.Error("the update committed something")
 			}
-			if left := u.git("diff", "--name-only") + u.git("ls-files", "--others"); left != "" {
+			if left := u.there.git("diff", "--name-only") + u.there.git("ls-files", "--others"); left != "" {
 				t.Errorf("not staged: %s", left)
 			}
 
-			u.save()
-			u.git("checkout", "--quiet", "-B", "main")
+			u.there.commit("take istack v0.3.0")
+			u.there.git("push", "--quiet", "origin", "HEAD:main")
 			code, out = u.update("v0.3.0")
 			expect(t, code, out, cli.OK, "This project has every file of istack v0.3.0")
-			if on := u.git("branch", "--show-current"); on != "main" {
-				t.Errorf("nothing to do, and yet on the branch %q", on)
-			}
 		})
 	}
 
@@ -245,12 +244,12 @@ func TestUpdateFiles(t *testing.T) {
 			code, out := u.update("v0.3.0")
 			expect(t, code, out, cli.Failed, "settle    CLAUDE.md", "never drop a guard")
 			for _, line := range []string{"<<<<<<<", "my rule two", "rule two, better", ">>>>>>>"} {
-				if !strings.Contains(u.read("CLAUDE.md"), line) {
-					t.Errorf("CLAUDE.md lacks %q:\n%s", line, u.read("CLAUDE.md"))
+				if !strings.Contains(u.there.read("CLAUDE.md"), line) {
+					t.Errorf("CLAUDE.md lacks %q:\n%s", line, u.there.read("CLAUDE.md"))
 				}
 			}
 			commit := exec.Command("git", "commit", "--message", "too early")
-			commit.Dir = u.dir
+			commit.Dir = u.there.dir
 			if said, err := commit.CombinedOutput(); err == nil {
 				t.Errorf("git committed it: %s", said)
 			}
@@ -268,7 +267,7 @@ func TestUpdateFiles(t *testing.T) {
 
 		code, out := u.update("v0.3.0")
 		expect(t, code, out, cli.OK)
-		u.has(".claude/skills/old/SKILL.md", "old, and mine\n")
+		u.there.has(".claude/skills/old/SKILL.md", "old, and mine\n")
 	})
 
 	t.Run("a file the project deleted stays deleted, even when istack changes it", func(t *testing.T) {
@@ -281,8 +280,8 @@ func TestUpdateFiles(t *testing.T) {
 		u.template.commit("version two")
 
 		code, out := u.update("v0.3.0")
-		expect(t, code, out, cli.OK, "new       .claude/skills/new/SKILL.md")
-		u.lacks(".claude/skills/grill/SKILL.md")
+		expect(t, code, out, cli.OK, "new       .claude/skills/new/SKILL.md", "skipped   .claude/skills/grill/SKILL.md", "/compare/")
+		u.there.lacks(".claude/skills/grill/SKILL.md")
 	})
 
 	t.Run("without a record, each file starts from the version it is closest to", func(t *testing.T) {
@@ -298,8 +297,8 @@ func TestUpdateFiles(t *testing.T) {
 
 		code, out := u.update("v0.3.0")
 		expect(t, code, out, cli.OK)
-		u.has("CLAUDE.md", "rule one\n\nrule 2\n\nrule 3, better\n\nrule four\n\nmine\n")
-		u.has(".claude/skills/grill/SKILL.md", "grill harder\n")
+		u.there.has("CLAUDE.md", "rule one\n\nrule 2\n\nrule 3, better\n\nrule four\n\nmine\n")
+		u.there.has(".claude/skills/grill/SKILL.md", "grill harder\n")
 	})
 
 	t.Run("a deny rule of the project's own stays", func(t *testing.T) {
@@ -313,7 +312,7 @@ func TestUpdateFiles(t *testing.T) {
 
 		code, out := u.update("v0.3.0")
 		expect(t, code, out, cli.OK)
-		u.has(".claude/settings.json", strings.Replace(mine, `"deny": [`, `"deny": [`+"\n"+`      "Bash(new rule *)",`, 1))
+		u.there.has(".claude/settings.json", strings.Replace(mine, `"deny": [`, `"deny": [`+"\n"+`      "Bash(new rule *)",`, 1))
 	})
 
 	t.Run("the deny list stays on while the settings wait to be settled", func(t *testing.T) {
@@ -326,11 +325,28 @@ func TestUpdateFiles(t *testing.T) {
 		u.template.commit("version two")
 
 		code, out := u.update("v0.3.0")
-		expect(t, code, out, cli.Failed, "settle    .claude/settings.json", "git show :3:.claude/settings.json")
-		u.has(".claude/settings.json", mine)
-		if theirs := u.git("show", ":3:.claude/settings.json"); !strings.Contains(theirs, "Bash(new rule *)") {
+		expect(t, code, out, cli.Failed, "settle    .claude/settings.json", "-- .claude/settings.json")
+		u.there.has(".claude/settings.json", mine)
+		if theirs := u.there.git("show", ":3:.claude/settings.json"); !strings.Contains(theirs, "Bash(new rule *)") {
 			t.Errorf("istack's version is not there to compare: %s", theirs)
 		}
+	})
+
+	t.Run("a key that both added to the settings is left to settle, because only one would count", func(t *testing.T) {
+		u := newUpdating(t)
+		one := "{\n  \"permissions\": {},\n  \"hooks\": {\n    \"A\": [],\n    \"B1\": [],\n    \"B2\": [],\n    \"B3\": [],\n    \"B4\": [],\n    \"B5\": [],\n    \"C\": []\n  }\n}\n"
+		u.template.write(".claude/settings.json", one)
+		u.template.commit("settings")
+		mine := strings.Replace(one, "    \"A\"", "    \"PreToolUse\": [1],\n    \"A\"", 1)
+		u.write(".claude/settings.json", mine)
+		u.record()
+		u.save()
+		u.template.write(".claude/settings.json", strings.Replace(one, "    \"C\"", "    \"PreToolUse\": [2],\n    \"C\"", 1))
+		u.template.commit("version two")
+
+		code, out := u.update("v0.3.0")
+		expect(t, code, out, cli.Failed, "settle    .claude/settings.json", "-- .claude/settings.json")
+		u.there.has(".claude/settings.json", mine)
 	})
 
 	t.Run("a user's own git settings change nothing", func(t *testing.T) {
@@ -348,43 +364,64 @@ func TestUpdateFiles(t *testing.T) {
 		for range 2 {
 			code, out := u.update("v0.3.0")
 			expect(t, code, out, cli.Failed, "settle    CLAUDE.md")
-			u.write("CLAUDE.md", "settled\n")
-			u.commit("settled")
-			u.git("-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "main")
+			u.there.write("CLAUDE.md", "settled\n")
+			u.there.commit("settled")
+			u.git("worktree", "remove", u.there.dir)
 			u.git("branch", "--quiet", "-D", "istack-v0.3.0")
 		}
 	})
 
-	t.Run("never writes over a file that only the older branch ignores", func(t *testing.T) {
-		u := newUpdating(t)
-		u.write(".gitignore", "local.json\n")
-		u.save()
-		u.git("checkout", "--quiet", "-b", "older")
-		u.git("checkout", "--quiet", "main")
-		u.remove(".gitignore")
-		u.write("local.json", "everyone's\n")
-		u.save()
-		u.git("checkout", "--quiet", "older")
-		u.write("local.json", "only on this machine\n")
-		u.template.write(".claude/skills/new/SKILL.md", "new\n")
-		u.template.commit("version two")
-
-		code, out := u.update("v0.3.0")
-		expect(t, code, out, cli.Error, "local.json")
-		u.has("local.json", "only on this machine\n")
-	})
-
-	t.Run("starts from main on GitHub, not from the branch it is run on", func(t *testing.T) {
+	t.Run("leaves work that is under way alone, and starts from main on GitHub", func(t *testing.T) {
 		u := newUpdating(t)
 		u.git("checkout", "--quiet", "-b", "work")
 		u.write("half.txt", "half done\n")
 		u.commit("half done")
+		u.write("CLAUDE.md", "half a rule\n")
+		u.write(".claude/skills/new/SKILL.md", "only on this machine\n")
 		u.template.write(".claude/skills/new/SKILL.md", "new\n")
 		u.template.commit("version two")
+		before := u.git("status", "--porcelain", "--branch")
 
 		code, out := u.update("v0.3.0")
 		expect(t, code, out, cli.OK)
-		u.lacks("half.txt")
+		u.there.lacks("half.txt")
+		u.there.has(".claude/skills/new/SKILL.md", "new\n")
+		u.has("CLAUDE.md", "half a rule\n")
+		u.has(".claude/skills/new/SKILL.md", "only on this machine\n")
+		if after := u.git("status", "--porcelain", "--branch"); after != before {
+			t.Errorf("the checkout was %q and is %q", before, after)
+		}
+	})
+
+	t.Run("from another worktree, it goes to the same place", func(t *testing.T) {
+		u := newUpdating(t)
+		other := filepath.Join(t.TempDir(), "other")
+		u.git("worktree", "add", "--quiet", "-b", "other", other)
+		u.template.write(".claude/skills/new/SKILL.md", "new\n")
+		u.template.commit("version two")
+		code, out := u.updateIn(other, "v0.3.0")
+		expect(t, code, out, cli.OK)
+		u.there.has(".claude/skills/new/SKILL.md", "new\n")
+	})
+
+	t.Run("leaves nothing behind when git can't merge", func(t *testing.T) {
+		u := newUpdating(t)
+		u.template.write(".claude/skills/new/SKILL.md", "new\n")
+		u.template.commit("version two")
+		u.git("config", "merge.default", "broken")
+		u.git("config", "merge.broken.driver", "exit 200")
+		u.write("CLAUDE.md", "my rule one\n")
+		u.save()
+		u.template.write("CLAUDE.md", "rule one, better\n")
+		u.template.commit("version three")
+		code, _ := u.update("v0.3.0")
+		if code != cli.Error {
+			t.Errorf("exit code %d", code)
+		}
+		u.there.lacks(".")
+		if left := u.git("branch", "--list", "istack-*") + u.git("worktree", "prune", "--dry-run"); left != "" {
+			t.Errorf("left %s", left)
+		}
 	})
 
 	t.Run("a project written for a newer istack can update", func(t *testing.T) {
@@ -395,36 +432,16 @@ func TestUpdateFiles(t *testing.T) {
 		expect(t, code, out, cli.OK, "This project has every file of istack v0.3.0")
 	})
 
-	t.Run("never writes over a file git ignores, and goes back to where it was", func(t *testing.T) {
-		u := newUpdating(t)
-		u.write(".gitignore", ".claude/skills/new/\n")
-		u.save()
-		u.git("checkout", "--quiet", "-b", "work")
-		u.write(".claude/skills/new/SKILL.md", "only on this machine\n")
-		u.template.write(".claude/skills/new/SKILL.md", "new\n")
-		u.template.commit("version two")
-
-		code, out := u.update("v0.3.0")
-		expect(t, code, out, cli.Error, ".claude/skills/new/SKILL.md is on this machine but not in git")
-		u.has(".claude/skills/new/SKILL.md", "only on this machine\n")
-		if on := u.git("status", "--porcelain", "--branch"); on != "## work" {
-			t.Errorf("the checkout is %q", on)
-		}
-		if left := u.git("branch", "--list", "istack-*"); left != "" {
-			t.Errorf("left the branch %s", left)
-		}
-	})
-
 	refusals := []struct {
 		name, says string
 		before     func(u *updating)
 	}{
-		{"changes that are not committed", "these files are not committed", func(u *updating) { u.write("CLAUDE.md", "half a rule\n") }},
 		{"a branch from an earlier update", "the branch istack-v0.3.0 is there already", func(u *updating) { u.git("branch", "istack-v0.3.0") }},
 		{"a version from a newer istack", "harness/version names a version this istack doesn't know", func(u *updating) {
 			u.write("harness/version", "istack v0.9.0, files of "+strings.Repeat("1", 40)+"\n")
 			u.save()
 		}},
+		{"a folder in its place", "is there already. Move it away", func(u *updating) { u.there.write("mine.txt", "mine\n") }},
 	}
 	for _, r := range refusals {
 		t.Run("refuses "+r.name+" and changes nothing", func(t *testing.T) {

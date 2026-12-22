@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
 
 const notARepository = 128 // what git exits with outside a work tree
@@ -44,7 +43,6 @@ func Output(ctx context.Context, dir string, args ...string) (string, error) {
 // away and the next command works.
 func Gently(cmd *exec.Cmd) {
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	cmd.WaitDelay = 10 * time.Second
 }
 
 // Toplevel returns the root of the repository that holds dir.

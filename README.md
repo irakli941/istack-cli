@@ -119,13 +119,13 @@ One command, run in a project, brings both parts of istack to the latest release
 1. **The program.** It downloads the release and replaces itself. It first checks with `gh attestation verify` that this repository's release workflow built the file from that release's tag.
 2. **The project's files:** the rules in `CLAUDE.md`, the skills, the git hooks, the settings, and the pages under `docs/` that came from the [template](https://github.com/irakli941/istack). Each release names one commit of the template, and that is what a project gets.
 
-The files arrive on a branch of their own, `istack-v0.3.0`, that starts from the newest `main`. Nothing is committed, so you see the whole change with `git diff HEAD`. It then goes through a pull request and `istack merge` like any other.
+The files arrive in a [worktree](https://git-scm.com/docs/git-worktree) beside the project, `../my-app-worktrees/istack-v0.3.0`, on a branch that starts from the newest `main`. The folder you work in is not touched, so you can update in the middle of something else. Nothing is committed, so `git diff HEAD` there shows the whole change. It then goes through a pull request and `istack merge` like any other.
 
 What the project changed stays:
 
 - git merges the template's changes into the project's files. A rule you added or reworded is still there.
 - When you and the template changed the same lines, both versions stay in the file between conflict marks, and git refuses to commit until they are settled. Only `.claude/settings.json` keeps your version until then, so the deny list stays on.
-- A file you deleted stays deleted. A file you changed stays when the template drops it.
+- A file you deleted stays deleted. When the template changed it, the update says so, in case you only moved it. A file you changed stays when the template drops it.
 - Your own pages are never touched: `README.md`, `docs/hot.md`, `docs/product.md`, `docs/roadmap.md`, `docs/decisions.md` and `docs/owner-todo.md`.
 
 `harness/version` holds the version a project has, and the next update starts from it. A project without that file can update too: each file starts from the version of the template it is closest to. That first time, a file of the template that you deleted comes back once.
