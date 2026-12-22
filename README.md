@@ -1,6 +1,6 @@
 # istack-cli
 
-`istack` is the program behind [istack](https://github.com/irakli941/istack), a GitHub template for Claude Code projects. It runs a project's checks before a merge, keeps `docs/` true, and proves the project's guards still work.
+`istack` is the program behind [istack](https://github.com/irakli941/istack), a GitHub template for Claude Code projects. It runs a project's checks, merges only what passed them, keeps `docs/` true, and proves the project's guards still work.
 
 It is one file with no runtime and no dependencies. It runs the same on macOS and Linux, for a project in any language.
 
@@ -30,8 +30,10 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 
 | Command | What it does |
 |---|---|
-| `istack check` | Runs every check in `harness/checks`, in order, and stops at the first failure. It ends with a summary to paste into the pull request. |
-| `istack check --pr <n>` | Does the same, then fails a pull request that changes a listed screen unless its body shows a screenshot or has a line `No screenshots:` with the reason. It reads the pull request with `gh`. |
+| `istack check` | Runs every check in `harness/checks`, in order, and stops at the first failure. It ends with a summary. |
+| `istack check --pr <n>` | Does the same, and holds the pull request to [its rules](#pull-request-rules). It reads the pull request with `gh`. |
+| `istack merge <n>` | [Merges a pull request](#istack-merge): only the files that passed every check, on top of the newest `main`. |
+| `istack prove <command>` | [Shows that a bug fix's test catches the bug](#istack-prove): it fails without the fix and passes with it. |
 | `istack docs` | Finds broken links, orphan pages, stale pages, and pages that disagree about a feature's status. |
 | `istack doctor` | Tries the project's guards: the pre-push hook, the setting that makes git run it, and the Claude Code deny list. |
 | `istack format-edited` | Formats the file Claude Code just wrote. Claude Code calls it from a `PostToolUse` hook. |
@@ -41,7 +43,7 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 | Exit code | Meaning |
 |---|---|
 | 0 | Everything passed. |
-| 1 | A check failed, or `docs` or `doctor` found a problem. |
+| 1 | A check failed, a pull request was not merged, a test proved nothing, or `docs` or `doctor` found a problem. |
 | 2 | `istack` could not do its job: a wrong command, a wrong `harness/checks`, or a tool it needs failed. |
 | 130 | You pressed Ctrl-C. |
 
@@ -50,7 +52,7 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 A project lists what a merge needs in one file, `harness/checks`:
 
 ```
-istack: 1
+istack: 2
 
 check docs: istack docs
 check harness: istack doctor
@@ -58,17 +60,63 @@ check lint: golangci-lint run
 check test: go test ./...
 
 format: gofmt -w
+tests: *_test.go
 screens: app/routes
+guards: .golangci.yml
 ```
 
-- `istack: 1` is the rules level the project was written for. See [Updates never fail a passing project](#updates-never-fail-a-passing-project).
+- `istack: 2` is the rules level the project was written for. See [Updates never fail a passing project](#updates-never-fail-a-passing-project).
 - `check <name>: <command>` is one check. The command is any shell command and runs from the root of the project. A project must have a check named `lint` and a check named `test`.
 - `format: <command>` is the formatter. `istack format-edited` runs it with the edited file as its last argument. It formats files of the project the session is in, its worktrees included, and never runs another repository's formatter.
-- `screens: <path>` is a file or folder that people see. `istack check --pr` looks at changes under it.
+- `tests: <path>` is where the tests are: a folder such as `test`, or a pattern such as `*_test.go`. Level 2 needs at least one.
+- `screens: <path>` is a file or folder that people see.
+- `guards: <path>` is a file that holds a rule, such as the linter's settings. `harness/checks`, `.claude/settings.json` and `.githooks/` always count as guards.
 
-`istack check` skips a command that still holds a `{{BLANK}}` from the template and says so in the summary.
+`tests`, `screens` and `guards` can each have more than one line. A path is a [git pathspec](https://git-scm.com/docs/gitglossary#def_pathspec).
+
+`istack check` skips a command that still holds a `{{BLANK}}` from the template and says so in the summary. At level 2 a check can also skip itself: it ends with exit code 77, and its last line of output says why. It stays skipped for `istack merge` until `istack check` runs again. `lint` and `test` can't skip.
+
+At level 2 a check that passes prints one line. A check that fails prints the last 100 lines of its output and the path of the whole log, so the reason is what Claude reads and not the 2,000 lines above it.
 
 At most two `istack check` runs go at once on one machine. A third run waits. Each run holds a local port, 24391 or 24392, until it ends. Set `ISTACK_PLACES` to a list of ports, such as `ISTACK_PLACES=24393`, to change the limit.
+
+## `istack merge`
+
+`istack merge <n>` is how a pull request reaches `main`. Run it in the checkout of the pull request's branch. It:
+
+1. waits for any other `istack merge` of the same repository on this machine,
+2. refuses a pull request that is closed, a draft, from a fork or based on another branch than `main`, and a checkout with uncommitted changes,
+3. brings the newest `main` into the branch,
+4. holds the pull request to its rules, before any slow check,
+5. runs every check, or uses the pass from the last 7 days when one covers exactly these files,
+6. pushes, waits for GitHub, and refuses when a check on GitHub failed or is still running,
+7. writes the proof into the pull request, under `## Local checks`,
+8. merges that commit and no other, with a merge commit.
+
+If `main` moves before the last step, it starts over from step 3.
+
+When it refuses, it prints `Not merged:` and what to do.
+
+## `istack prove`
+
+```sh
+istack prove go test ./internal/cart -run TestEmptyCart
+```
+
+A test that passes with and without the fix proves nothing. `istack prove` runs the command with the fix. Then it takes everything but the tests back to where the branch left `main`, runs the command again, and puts the fix back. The test has to pass the first time and fail the second. Commit the fix and its test first. For a pull request that isn't based on `main`, name its base: `istack prove --base <branch> <command>`.
+
+`istack merge` finds the proof by itself. When the test or the fix changes after that, prove it again.
+
+## Pull request rules
+
+`istack check --pr <n>` and `istack merge <n>` hold a pull request to these rules, and name every broken one at once.
+
+| Rule | Level | A pull request that | Needs |
+|---|---|---|---|
+| `screens` | 1 | changes something under a `screens:` path | A screenshot in its body, or `No screenshots: <why>`. |
+| `review` | 2 | changes anything outside `docs/` | A `## Review` section that answers each finding: `- fixed: <what>`, `- later: <what, and where it is written down>` or `- dismissed: <what, and why>`. Or `No findings`. |
+| `fix` | 2 | has a title that starts with `fix` or `bugfix` | An `istack prove` that passed, or `No failing test: <why>`. |
+| `guards` | 2 | changes a guard, deletes a test file, ends with fewer tests, or switches off a test or a lint rule | `Guards changed: <why>`. |
 
 ## What `istack docs` checks
 
@@ -89,8 +137,9 @@ Problems fail the check. Warnings don't, because time passing must not block an 
 ## What `istack doctor` checks
 
 - `.githooks/pre-push` refuses a push to `main` and a push that deletes it, and lets a push to a branch named `main-menu` through. The hook decides in plain `sh`, so it refuses on a machine without `istack` too.
-- `core.hooksPath` is `.githooks`, so git runs that hook.
-- A `SessionStart` hook in `.claude/settings.json` sets `core.hooksPath`, so a fresh clone gets the hook in its first session.
+- At level 2, `.githooks/pre-commit` refuses a commit with a secret key or a `.env` file, and lets an ordinary line through. It must print `Refused` when it does. A step of your own goes at the end of the hook.
+- `core.hooksPath` is `.githooks`, so git runs those hooks.
+- A `SessionStart` hook in `.claude/settings.json` sets `core.hooksPath`, so a fresh clone gets the hooks in its first session.
 - The deny list in `.claude/settings.json` holds these ten rules, word for word:
 
 ```
@@ -104,6 +153,14 @@ Bash(git push * main *)
 Bash(git push *:main*)
 Bash(rm -rf *)
 Bash(rm -fr *)
+```
+
+- At level 2 it also holds these three, so a merge goes through `istack merge`:
+
+```
+Bash(gh pr merge*)
+Bash(gh api *pulls/*/merge*)
+Bash(gh api *mergePullRequest*)
 ```
 
 ## The event log
@@ -121,12 +178,13 @@ Each line is one JSON object:
 | `time` | When the check ended, in UTC. |
 | `run` | The same on every line of one run. An `istack docs` that `istack check` starts writes under the check's run. |
 | `project` | The root of the checkout. A worktree has its own. |
-| `command` | The command that wrote the line: `check`, `docs`, `doctor` or `record`. |
-| `check` | The check's name in `harness/checks`, or `screens` for the screenshot rule. On a `docs` or `doctor` line, the command again. On a `record` line, what the hook guards, such as `push`. Missing on the line that closes a run. |
+| `command` | The command that wrote the line: `check`, `merge`, `docs`, `doctor` or `record`. |
+| `check` | The check's name in `harness/checks`, or the name of a pull request rule. On a `merge`, `docs` or `doctor` line, the command again. On a `record` line, what the hook guards, such as `push`. Missing on the line that closes a run. |
 | `result` | `pass` or `fail`. |
 | `reason` | On a `fail` line, why. |
 
 - `istack check` writes a line for each check it ran, passed or failed. It closes the run with a line that has no `check`: the result of the whole run. A run that Ctrl-C or an error stopped has no such line. The newest closing line of a project is its status.
+- `istack merge` writes a `pass` line for a merge and a `fail` line for a refusal, with the reason.
 - `istack docs` and `istack doctor` write a `fail` line for each problem, with the problem as the reason, and one `pass` line when they find none.
 - The pre-push hook writes a `fail` line, through `istack record`, for each push to `main` it refuses.
 - Lines are only added. Past 1 MiB the file becomes `events.jsonl.1` and a new one starts. `events.jsonl.lock` beside it keeps two runs from doing that at once.
@@ -136,7 +194,22 @@ A reader should skip fields it doesn't know, because later versions may add some
 
 ## Updates never fail a passing project
 
-`harness/checks` starts with `istack: 1`. A rule that could fail a project that passes today ships as a new level, and a project moves to it by changing that line. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
+`harness/checks` starts with a level, such as `istack: 2`. A rule that could fail a project that passes today ships as a new level, and a project moves to it by changing that line. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
+
+| Level | Adds |
+|---|---|
+| 1 | The checks, the docs lint, the deny list, the pre-push hook and the `screens` rule. |
+| 2 | The `review`, `fix` and `guards` rules, `tests:`, the pre-commit hook, three deny rules for merges, checks that can skip, and short output. |
+
+To move a project from level 1 to level 2:
+
+1. Copy `.githooks/pre-commit`, `.githooks/pre-push` and `.claude/settings.json` from the [istack template](https://github.com/irakli941/istack), and keep your own lines in the settings.
+2. In `harness/checks`, write `istack: 2`, add a `tests:` line, and add a `guards:` line for the linter's settings.
+3. Run `istack doctor`. It names what is still missing.
+
+## Where the rules come from
+
+[docs/research.md](docs/research.md) lists what Google, Stripe, OpenAI, Spotify and other teams published about their own harnesses, and what istack took from each.
 
 ## Why Go
 
@@ -147,12 +220,12 @@ A skill is an instruction, and Claude can skip an instruction. So the checks are
 ```sh
 go test -race ./...
 golangci-lint run
-shellcheck install.sh internal/cli/testdata/pre-push
+shellcheck install.sh internal/cli/testdata/pre-push internal/cli/testdata/pre-commit
 ```
 
 The tests make their own git repositories in temporary folders and need `git` on the `PATH`.
 
-A release is a tag: `git tag v0.2.0 && git push origin v0.2.0`. The [release workflow](.github/workflows/release.yml) builds, attests and publishes it.
+A release is a tag: `git tag v0.3.0 && git push origin v0.3.0`. The [release workflow](.github/workflows/release.yml) builds, attests and publishes it.
 
 ## License
 

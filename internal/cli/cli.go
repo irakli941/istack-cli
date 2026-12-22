@@ -8,6 +8,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
+	"unicode"
 
 	checks "github.com/irakli941/istack-cli/internal/check"
 	"github.com/irakli941/istack-cli/internal/config"
@@ -16,6 +19,9 @@ import (
 	"github.com/irakli941/istack-cli/internal/events"
 	"github.com/irakli941/istack-cli/internal/format"
 	"github.com/irakli941/istack-cli/internal/git"
+	"github.com/irakli941/istack-cli/internal/merge"
+	"github.com/irakli941/istack-cli/internal/prove"
+	"github.com/irakli941/istack-cli/internal/shell"
 )
 
 // Exit codes.
@@ -28,9 +34,11 @@ const (
 
 const usage = `Usage: istack <command>
 
-  check [--pr <number>]   Run every check a merge needs. Paste its summary into the pull request.
+  check [--pr <number>]   Run every check a merge needs, and hold the pull request to its rules.
+  merge <number>          Merge a pull request: only the files that passed every check, on the newest main.
+  prove <command>         Show that a bug fix's test fails without the fix and passes with it.
   docs                    Find broken links, orphan pages, stale pages and status contradictions in docs/.
-  doctor                  Prove this project's guards still work: the pre-push hook and the deny list.
+  doctor                  Prove this project's guards still work: the git hooks and the deny list.
   format-edited           Format the file Claude Code just wrote. For its PostToolUse hook.
   record <check> <reason> Log something a hook refused. For the pre-push hook.
   version                 Print the version.
@@ -54,6 +62,8 @@ type command func(ctx context.Context, p Process, args []string) int
 
 var commands = map[string]command{
 	"check":         check,
+	"merge":         mergeRequest,
+	"prove":         proveFix,
 	"docs":          noArguments("docs", lintDocs),
 	"doctor":        noArguments("doctor", tryGuards),
 	"format-edited": noArguments("format-edited", formatEdited),
@@ -102,6 +112,61 @@ func check(ctx context.Context, p Process, args []string) int {
 	})
 }
 
+func mergeRequest(ctx context.Context, p Process, args []string) int {
+	number := 0
+	if len(args) == 1 {
+		number, _ = strconv.Atoi(args[0])
+	}
+	if number < 1 {
+		return p.fail(errors.New("usage: istack merge <number>"))
+	}
+	return p.inProject(ctx, func(root string, _ config.Config) (bool, error) {
+		result := events.Event{Project: root, Command: "merge", Check: "merge", Result: events.Pass}
+		err := merge.Run(ctx, checks.Options{Root: root, PR: number, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events})
+		if refused, ok := errors.AsType[merge.RefusedError](err); ok {
+			result.Result, result.Reason = events.Fail, refused.Why
+			fmt.Fprintf(p.Stdout, "\nNot merged: %s\n", refused.Why)
+			err = nil
+		}
+		if err == nil {
+			p.Events.Record(result)
+		}
+		return result.Result == events.Pass, err
+	})
+}
+
+func proveFix(ctx context.Context, p Process, args []string) int {
+	base := "main"
+	if len(args) > 1 && args[0] == "--base" {
+		base, args = args[1], args[2:]
+	}
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	command := strings.Join(args, " ")
+	if len(args) > 1 {
+		// The shell that called istack took the quotes off. Put them back for the next one.
+		quoted := make([]string, len(args))
+		for i, arg := range args {
+			quoted[i] = arg
+			if arg == "" || strings.ContainsFunc(arg, needsQuotes) {
+				quoted[i] = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+			}
+		}
+		command = strings.Join(quoted, " ")
+	}
+	if strings.TrimSpace(command) == "" {
+		return p.fail(errors.New("usage: istack prove [--base <branch>] <command that runs the test>"))
+	}
+	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
+		return prove.Run(ctx, root, cfg, base, command, p.Stdout)
+	})
+}
+
+func needsQuotes(r rune) bool {
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-_./:=@,+", r)
+}
+
 func lintDocs(ctx context.Context, p Process) int {
 	return p.inProject(ctx, func(root string, _ config.Config) (bool, error) {
 		return docs.Run(ctx, root, p.Stdout, p.Events)
@@ -109,8 +174,8 @@ func lintDocs(ctx context.Context, p Process) int {
 }
 
 func tryGuards(ctx context.Context, p Process) int {
-	return p.inProject(ctx, func(root string, _ config.Config) (bool, error) {
-		return doctor.Run(ctx, root, p.Stdout, p.Events), nil
+	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
+		return doctor.Run(ctx, root, cfg.Level, p.Stdout, p.Events), nil
 	})
 }
 
@@ -160,7 +225,7 @@ func (p Process) inProject(ctx context.Context, run func(root string, cfg config
 	}
 	passed, err := run(root, cfg)
 	switch {
-	case ctx.Err() != nil || errors.Is(err, checks.ErrInterrupted):
+	case ctx.Err() != nil || errors.Is(err, shell.ErrInterrupted):
 		return Interrupted
 	case err != nil:
 		return p.fail(err)

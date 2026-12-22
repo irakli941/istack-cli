@@ -15,15 +15,20 @@ import (
 
 const notARepository = 128 // what git exits with outside a work tree
 
+// Environ is the environment without what names a repository. The folder a command runs in names
+// it, and a GIT_DIR or GIT_INDEX_FILE left by a git hook would name another.
+func Environ() []string {
+	return slices.DeleteFunc(os.Environ(), func(v string) bool {
+		name, _, _ := strings.Cut(v, "=")
+		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"}, name)
+	})
+}
+
 // Output runs git in dir and returns what it printed, without the final newline.
 func Output(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	// The folder names the repository. A GIT_DIR left in the environment would name another.
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
-		name, _, _ := strings.Cut(v, "=")
-		return name == "GIT_DIR" || name == "GIT_WORK_TREE" || name == "GIT_COMMON_DIR"
-	})
+	cmd.Env = Environ()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -55,4 +60,51 @@ func CommonDir(ctx context.Context, dir string) (string, error) {
 		common = filepath.Join(dir, common)
 	}
 	return filepath.EvalSymlinks(common)
+}
+
+// Keep returns a folder for istack's own files inside the repository's git folder, where they
+// are never committed. Every worktree of one repository has the same one.
+func Keep(ctx context.Context, dir string, parts ...string) (string, error) {
+	common, err := CommonDir(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	folder := filepath.Join(append([]string{common, "istack"}, parts...)...)
+	return folder, os.MkdirAll(folder, 0o700)
+}
+
+// Clean fails when the checkout holds anything that is not committed, new files included.
+func Clean(ctx context.Context, dir string) error {
+	// Said out loud, because a user can hide new files in their own settings.
+	changes, err := Output(ctx, dir, "status", "--porcelain", "--untracked-files=normal")
+	if err != nil {
+		return err
+	}
+	if changes != "" {
+		return fmt.Errorf("these files are not committed. Commit them, or add them to .gitignore:\n%s", changes)
+	}
+	return nil
+}
+
+// Contains reports whether commit is part of the history of head.
+func Contains(ctx context.Context, dir, head, commit string) (bool, error) {
+	_, err := Output(ctx, dir, "merge-base", "--is-ancestor", commit, head)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Fetch brings one branch from origin and returns its newest commit.
+func Fetch(ctx context.Context, dir, branch string) (string, error) {
+	if _, err := Output(ctx, dir, "fetch", "--quiet", "origin", "refs/heads/"+branch); err != nil {
+		return "", err
+	}
+	return Output(ctx, dir, "rev-parse", "FETCH_HEAD")
+}
+
+// Paths splits what git prints with -z.
+func Paths(output string) []string {
+	return strings.FieldsFunc(output, func(r rune) bool { return r == 0 })
 }

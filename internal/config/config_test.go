@@ -18,6 +18,9 @@ check unit tests: go test ./...
 format: gofmt -w
 screens: app/routes
 screens: app/components
+tests: *_test.go
+tests: e2e
+guards: .golangci.yml
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -31,6 +34,8 @@ screens: app/components
 		},
 		Format:  "gofmt -w",
 		Screens: []string{"app/routes", "app/components"},
+		Tests:   []string{"*_test.go", "e2e"},
+		Guards:  []string{".golangci.yml"},
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("got %+v, want %+v", cfg, want)
@@ -54,7 +59,8 @@ func TestParseRefuses(t *testing.T) {
 		{"two levels", "istack: 1\nistack: 1\n", `line 2: a second "istack:" line`},
 		{"a level that is not a number", "istack: one\n", `line 1: "istack: one" is not a level`},
 		{"level zero", "istack: 0\n", "is not a level"},
-		{"a level newer than this build", "istack: 2\n", "needs istack level 2 and this istack knows up to 1"},
+		{"a level newer than this build", "istack: 3\n", "needs istack level 3 and this istack knows up to 2"},
+		{"level 2 without the test files", "istack: 2\n", `has no "tests: <path>" line`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

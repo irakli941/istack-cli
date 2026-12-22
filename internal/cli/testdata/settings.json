@@ -18,7 +18,10 @@
       "Bash(git push * main *)",
       "Bash(git push *:main*)",
       "Bash(rm -rf *)",
-      "Bash(rm -fr *)"
+      "Bash(rm -fr *)",
+      "Bash(gh pr merge*)",
+      "Bash(gh api *pulls/*/merge*)",
+      "Bash(gh api *mergePullRequest*)"
     ]
   },
   "hooks": {

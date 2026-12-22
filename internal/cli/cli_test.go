@@ -25,6 +25,9 @@ import (
 // The tests stand in for the GitHub CLI by putting this test program on PATH under its name.
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "gh" {
+		if dir := os.Getenv("FAKE_GH_DIR"); dir != "" {
+			os.Exit(fakeGitHub(dir, os.Args[1:]))
+		}
 		fmt.Print(os.Getenv("FAKE_GH_ANSWER"))
 		if os.Getenv("FAKE_GH_ANSWER") == "" {
 			os.Exit(1)
@@ -898,9 +901,9 @@ func TestCommandLine(t *testing.T) {
 		})
 		t.Run(command+" in a project written for a newer istack", func(t *testing.T) {
 			r := newRepo(t)
-			r.write("harness/checks", "istack: 2\ncheck lint: true\ncheck test: true\n")
+			r.write("harness/checks", "istack: 3\ncheck lint: true\ncheck test: true\n")
 			code, out := r.istack(command)
-			expect(t, code, out, cli.Error, "needs istack level 2 and this istack knows up to 1. Install a newer one")
+			expect(t, code, out, cli.Error, "needs istack level 3 and this istack knows up to 2. Install a newer one")
 		})
 		t.Run(command+" in a project without harness/checks", func(t *testing.T) {
 			r := newRepo(t)

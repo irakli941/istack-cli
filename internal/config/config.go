@@ -19,9 +19,9 @@ const Path = "harness/checks"
 
 // The newest rules level this build knows. A rule that could fail a project that passes today
 // only ever ships as a new level, so updating istack never turns a project red.
-const maxLevel = 1
+const maxLevel = 2
 
-const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>" or "screens: <path>"`
+const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>", "screens: <path>", "tests: <path>" or "guards: <path>"`
 
 // Check is one command a merge needs to pass.
 type Check struct {
@@ -34,7 +34,9 @@ type Config struct {
 	Level   int
 	Checks  []Check
 	Format  string
-	Screens []string
+	Screens []string // files people see
+	Tests   []string // test files, as git pathspecs
+	Guards  []string // files that hold a rule, such as the linter's settings
 }
 
 var blank = regexp.MustCompile(`\{\{[A-Z_]+\}\}`)
@@ -82,6 +84,9 @@ func Parse(r io.Reader) (Config, error) {
 	if cfg.Level == 0 {
 		return Config{}, fmt.Errorf(`%s has no "istack: <level>" line. Add "istack: %d"`, Path, maxLevel)
 	}
+	if cfg.Level >= 2 && len(cfg.Tests) == 0 {
+		return Config{}, fmt.Errorf(`%s has no "tests: <path>" line. Level 2 needs to know which files are tests, such as "tests: *_test.go"`, Path)
+	}
 	return cfg, nil
 }
 
@@ -101,6 +106,10 @@ func (c *Config) add(line string) error {
 		c.Format = value
 	case key == "screens":
 		c.Screens = append(c.Screens, value)
+	case key == "tests":
+		c.Tests = append(c.Tests, value)
+	case key == "guards":
+		c.Guards = append(c.Guards, value)
 	case len(words) > 1 && words[0] == "check":
 		name := strings.Join(words[1:], " ")
 		if c.Has(name) {
