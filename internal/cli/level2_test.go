@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -760,18 +761,8 @@ func (p *request) tryCommit() (string, error) {
 }
 
 func TestPreCommitHook(t *testing.T) {
-	letters := strings.Repeat("aB3d", 30)
-	hex := strings.Repeat("0123456789abcdef", 4)
-	// Put together here, so this file holds nothing that looks like a key.
-	secrets := map[string]string{
-		"Anthropic": "sk-" + "ant-api03-" + letters[:40], "OpenAI": "sk-" + "proj-" + letters[:40],
-		"an OpenAI service account": "sk-" + "svcacct-" + letters[:40], "an OpenAI admin": "sk-" + "admin-" + letters[:40],
-		"a database": "postgresql" + "://app:" + letters[:12] + "@db.acme.io:5432/app",
-		"Stripe":     "sk_" + "live_" + letters[:24], "a Stripe webhook": "whsec" + "_" + letters[:32],
-		"GitHub": "gh" + "p_" + letters[:36], "a fine-grained GitHub token": "github" + "_pat_" + letters[:40],
-		"AWS": "AK" + "IA" + "ABCDEFGH12345678", "Google": "AI" + "za" + letters[:35], "Slack": "xox" + "b-" + letters[:30],
-		"Shopify": "shp" + "at_" + hex[:32], "Meta": "EA" + "A" + letters[:100], "npm": "npm" + "_" + letters[:36],
-	}
+	letters := strings.Repeat("aB3d", 90)
+	stripe := "sk_" + "live_" + letters[:24]
 	commit := func(t *testing.T, file, text string) (refused bool, said string) {
 		t.Helper()
 		p := newRequest(t)
@@ -781,14 +772,12 @@ func TestPreCommitHook(t *testing.T) {
 		said, err := p.tryCommit()
 		return err != nil, said
 	}
-	for name, secret := range secrets {
-		t.Run("refuses a key of "+name+" and doesn't print it", func(t *testing.T) {
-			refused, said := commit(t, "src/a b.txt", "key: "+secret)
-			if !refused || !strings.Contains(said, "src/a b.txt") || strings.Contains(said, secret) {
-				t.Errorf("refused %v, said\n%s", refused, said)
-			}
-		})
-	}
+	t.Run("names the file and doesn't print the key", func(t *testing.T) {
+		refused, said := commit(t, "src/a b.txt", "key: "+stripe)
+		if !refused || !strings.Contains(said, "src/a b.txt") || strings.Contains(said, stripe) {
+			t.Errorf("refused %v, said\n%s", refused, said)
+		}
+	})
 	for file, refuse := range map[string]bool{
 		".env": true, "app/.env.local": true, ".env.example": false, "café/.env": true, "café/.env.example": false, "src/.environment": false,
 		".env-prod": true, ".env_prod": true, ".env-example": false, ".envrc": false, ".env.d/prod": true, ".env copy": true, ".env~": true, ".env1": true, "src/a.env.ts": false,
@@ -874,8 +863,8 @@ func TestPreCommitHook(t *testing.T) {
 			}
 		})
 	}
-	utf16 := strings.Join(strings.Split("name\n"+secrets["Stripe"]+"\n", ""), "\x00") + "\x00"
-	for name, text := range map[string]string{"with a zero byte": "\x00\n" + secrets["Stripe"], "in UTF-16": "\xff\xfe" + utf16} {
+	utf16 := strings.Join(strings.Split("name\n"+stripe+"\n", ""), "\x00") + "\x00"
+	for name, text := range map[string]string{"with a zero byte": "\x00\n" + stripe, "in UTF-16": "\xff\xfe" + utf16} {
 		t.Run("finds a key in a file "+name, func(t *testing.T) {
 			if refused, said := commit(t, "dump.txt", text); !refused {
 				t.Error("let it through: " + said)
@@ -886,14 +875,14 @@ func TestPreCommitHook(t *testing.T) {
 		p := newRequest(t)
 		p.git("config", "core.hooksPath", ".githooks")
 		p.write(".gitattributes", "*.lock -diff\n")
-		p.write("a.lock", secrets["Stripe"]+"\n")
+		p.write("a.lock", stripe+"\n")
 		p.git("add", "--all")
 		if out, err := p.tryCommit(); err == nil {
 			t.Error("let it through: " + out)
 		}
 	})
 	t.Run("finds a key and a .env in files that replace a link", func(t *testing.T) {
-		for file, text := range map[string]string{"linked.txt": secrets["Stripe"], ".env": "A=1"} {
+		for file, text := range map[string]string{"linked.txt": stripe, ".env": "A=1"} {
 			p := newRequest(t)
 			if err := os.Symlink("README.md", p.path(file)); err != nil {
 				t.Fatal(err)
@@ -911,7 +900,7 @@ func TestPreCommitHook(t *testing.T) {
 	})
 	t.Run("finds a key after a line that isn't UTF-8", func(t *testing.T) {
 		t.Setenv("LC_ALL", "en_US.UTF-8")
-		if refused, said := commit(t, "src/latin.txt", "caf\xe9 line\n"+secrets["Stripe"]); !refused {
+		if refused, said := commit(t, "src/latin.txt", "caf\xe9 line\n"+stripe); !refused {
 			t.Error("let it through: " + said)
 		}
 	})
@@ -921,17 +910,200 @@ func TestPreCommitHook(t *testing.T) {
 		p.git("config", "diff.pdf.textconv", "no-such-program")
 		p.write(".gitattributes", "*.pdf diff=pdf\n")
 		p.write("a.pdf", "x\n")
-		p.write("z.txt", secrets["Stripe"]+"\n")
+		p.write("z.txt", stripe+"\n")
 		p.git("add", "--all")
 		if out, err := p.tryCommit(); err == nil {
 			t.Error("let it through: " + out)
 		}
 	})
 	t.Run("lets a made-up key through when its line says so", func(t *testing.T) {
-		if refused, said := commit(t, "tests/x.txt", secrets["Stripe"]+" // not a secret"); refused {
+		if refused, said := commit(t, "tests/x.txt", stripe+" // not a secret"); refused {
 			t.Error(said)
 		}
 	})
+}
+
+// Every service in the hook's list has made-up keys here, one for each form its key takes. They are
+// put together from pieces, so this file holds nothing that looks like a key.
+func TestPreCommitHookKnowsServices(t *testing.T) {
+	hex, low, up, mix := strings.Repeat("0a1b2c3d", 16), strings.Repeat("a1b2", 32), strings.Repeat("A1B2", 32), strings.Repeat("aB3d", 64)
+	uuid := hex[:8] + "-" + hex[:4] + "-4" + hex[:3] + "-" + hex[:4] + "-" + hex[:12]
+	keys := map[string][]string{
+		"1Password": {"ops_" + "eyJ" + mix[:250], "A3" + "-" + up[:6] + "-" + up[:6] + "-" + up[:5] + "-" + up[:5] + "-" + up[:5], "A3" + "-" + up[:6] + "-" + up[:11] + "-" + up[:5] + "-" + up[:5] + "-" + up[:5]},
+		"Adobe":     {"p8" + "e-" + mix[:32]}, "age": {"AGE-SECRET" + "-KEY-1" + up[:58]}, "Airtable": {"pa" + "t" + mix[:14] + "." + hex[:64]},
+		"Aiven": {"AVN" + "S_" + mix[:19]}, "Alibaba": {"LTA" + "I" + mix[:20]}, "Anthropic": {"sk-" + "ant-api03-" + mix[:93] + "AA"},
+		"Apify": {"apify" + "_api_" + mix[:36]}, "Artifactory": {"AKC" + "p" + mix[:69]},
+		"Atlassian": {"ATATT" + "3xFfGF0" + mix[:100], "ATCTT" + "3xFfGN0" + mix[:100], "ATBB" + mix[:32], "BBD" + "C-" + mix[:44]},
+		"AWS":       {"AK" + "IA" + up[:16], "AS" + "IA" + up[:16], "ABS" + "K" + mix[:120]}, "Azure": {"aB3" + "8Q" + "~" + mix[:34]},
+		"Baseten": {"b1" + "0_" + mix[:8] + "." + mix[:32]}, "Brevo": {"xkey" + "sib-" + hex[:64] + "-" + mix[:16], "xsmtp" + "sib-" + hex[:64] + "-" + mix[:16]},
+		"Buildkite": {"bku" + "a_" + low[:40]}, "CircleCI": {"CCI" + "PAT_" + mix[:22] + "_" + hex[:40]}, "ClickHouse": {"4b" + "1d" + mix[:38]},
+		"Clojars": {"CLO" + "JARS_" + low[:60]},
+		"Cloudflare": {
+			"cf" + "k_" + mix[:40] + hex[:8], "cf" + "ut_" + mix[:40] + hex[:8], "cf" + "at_" + mix[:40] + hex[:8], "cf" + "ast_" + mix[:40] + hex[:8],
+			"cf" + "oat_" + mix[:43], "v1" + ".0-" + hex[:24] + "-" + hex[:73] + hex[:73], "eyJ" + "hIjoi" + mix[:160],
+		},
+		"Contentful": {"CFP" + "AT-" + mix[:43]}, "crates.io": {"ci" + "o" + mix[:32]}, "Databricks": {"dap" + "i" + hex[:32]}, "Deno": {"dd" + "p_" + mix[:36], "dd" + "w_" + mix[:36]},
+		"DigitalOcean": {"do" + "p_v1_" + hex[:64], "do" + "o_v1_" + hex[:64], "do" + "r_v1_" + hex[:64]},
+		"Discord":      {"M" + mix[:23] + "." + mix[:6] + "." + mix[:38], "https://discord" + ".com/api/webhooks/123456789012345678/" + mix[:68]},
+		"Docker":       {"dckr" + "_pat_" + mix[:27], "dckr" + "_oat_" + mix[:32]}, "Doppler": {"dp" + ".pt." + mix[:43], "dp" + ".st.prd." + mix[:43]},
+		"Duffel": {"duffel" + "_live_" + mix[:43]}, "Dynatrace": {"dt0" + "c01." + up[:24] + "." + up[:64]}, "EasyPost": {"EZ" + "AK" + mix[:54]},
+		"ElevenLabs": {"sk" + "_" + hex[:48]}, "Figma": {"fig" + "d_" + mix[:40]}, "Firebase": {mix[:22] + ":APA" + "91b" + mix[:134]},
+		"Flutterwave": {"FLWSE" + "CK-" + low[:32] + "-X", "FLWSE" + "CK_TEST-" + low[:32] + "-X"},
+		"Fly.io":      {"fo" + "1_" + mix[:43], "fm" + "2_" + mix[:120], "fm" + "1r_" + mix[:120]}, "Frame.io": {"fio" + "-u-" + mix[:64]},
+		"GitHub": {"gh" + "p_" + mix[:36], "gh" + "s_" + mix[:36], "github" + "_pat_" + mix[:82]},
+		"GitLab": {"glp" + "at-" + mix[:20], "glr" + "t-" + mix[:20], "glc" + "bt-64_" + mix[:20], "GR13" + "48941" + mix[:20]},
+		"Google": {"AI" + "za" + mix[:35], "GOC" + "SPX-" + mix[:28], "ya" + "29." + mix[:60]}, "Grafana": {"gls" + "a_" + mix[:32] + "_" + hex[:8], "gl" + "c_" + mix[:60]},
+		"Groq": {"gs" + "k_" + mix[:52]}, "HashiCorp": {"hv" + "s." + mix[:92], "hv" + "s." + mix[:24], mix[:14] + ".atlas" + "v1." + mix[:67]}, "Heroku": {"HRK" + "U-AA" + mix[:58]},
+		"HubSpot": {"pat" + "-na1-" + uuid}, "Hugging Face": {"hf" + "_" + strings.Repeat("aBcD", 9)[:34], "api" + "_org_" + strings.Repeat("aBcD", 9)[:34]},
+		"Infracost": {"ic" + "o-" + mix[:32]}, "Klaviyo": {"pk" + "_" + hex[:34], "pk" + "_" + mix[:6] + "_" + hex[:34]}, "Langfuse": {"sk-" + "lf-" + uuid},
+		"LangSmith": {"lsv" + "2_pt_" + hex[:32] + "_" + hex[:10]}, "LaunchDarkly": {"sd" + "k-" + uuid, "ap" + "i-" + uuid}, "Linear": {"lin" + "_api_" + mix[:40]},
+		"Mailchimp": {hex[:32] + "-us" + "21"}, "MailerSend": {"mls" + "n." + hex[:64]}, "Mailgun": {"ke" + "y-" + hex[:32], hex[:32] + "-" + hex[:8] + "-" + hex[:8]},
+		"MaxMind": {mix[:6] + "_" + mix[:29] + "_m" + "mk"}, "Meta": {"EA" + "A" + mix[:180]},
+		"Microsoft Teams": {"https://acme.webhook" + ".office.com/webhookb2/" + uuid + "@" + uuid + "/IncomingWebhook/" + hex[:32] + "/" + uuid},
+		"MongoDB Atlas":   {"mdb" + "_sa_sk_" + mix[:40]}, "Neon": {"np" + "g_" + mix[:12], "nap" + "i_" + low[:64]}, "New Relic": {"NRA" + "K-" + up[:27]},
+		"Notion": {"nt" + "n_" + "12345678901" + mix[:35], "secret" + "_" + mix[:43]}, "npm": {"npm" + "_" + mix[:36]}, "NVIDIA": {"nva" + "pi-" + mix[:64]},
+		"Octopus Deploy": {"AP" + "I-" + up[:26]}, "OpenAI": {"sk-" + "proj-" + mix[:120], "sk-" + "svcacct-" + mix[:120], "sk-" + "admin-" + mix[:120], "sk-" + mix[:20] + "T3Blbk" + "FJ" + mix[:20]},
+		"OpenRouter": {"sk-" + "or-v1-" + hex[:64]}, "OpenShift": {"sha" + "256~" + mix[:43]}, "Paddle": {"pdl" + "_live_apikey_" + low[:26] + "_" + mix[:22]},
+		"Perplexity": {"ppl" + "x-" + mix[:48]}, "Pinecone": {"pcs" + "k_" + mix[:6] + "_" + mix[:63]}, "PlanetScale": {"psc" + "ale_pw_" + mix[:43], "psc" + "ale_tkn_" + mix[:43]},
+		"PostHog": {"ph" + "x_" + mix[:43]}, "Postman": {"PMA" + "K-" + hex[:24] + "-" + hex[:34]}, "Prefect": {"pn" + "u_" + mix[:36]}, "Pulumi": {"pu" + "l-" + hex[:40]},
+		"PyPI": {"pyp" + "i-AgEIcHlwaS5vcmc" + mix[:120]}, "Ramp": {"ramp" + "_sec_" + mix[:48]}, "ReadMe": {"rdm" + "e_" + low[:70]}, "Replicate": {"r" + "8_" + mix[:37]},
+		"Resend": {"r" + "e_" + mix[:8] + "_" + mix[:24]}, "RubyGems": {"ruby" + "gems_" + hex[:48]}, "Salesforce": {"00" + "D" + mix[:12] + "!" + mix[:96]},
+		"Scalingo": {"tk" + "-us-" + mix[:48]}, "SendGrid": {"S" + "G." + mix[:22] + "." + mix[:43]}, "Sentry": {"sntr" + "ys_eyJ" + mix[:150] + "_" + mix[:43], "sntr" + "yu_" + hex[:64]},
+		"Shippo": {"shippo" + "_live_" + hex[:40]}, "Shopify": {"shp" + "at_" + hex[:32], "shp" + "ss_" + hex[:32], "prt" + "api_" + mix[:32]},
+		"Slack": {"xox" + "b-1234567890-1234567890-" + mix[:24], "xap" + "p-1-" + up[:11] + "-1234567890-" + hex[:64], "https://hooks.slack" + ".com/services/" + "T" + up[:10] + "/B" + up[:10] + "/" + mix[:24]},
+		"Sonar": {"sq" + "p_" + hex[:40]}, "Sourcegraph": {"sg" + "p_" + hex[:40], "sg" + "p_" + hex[:16] + "_" + hex[:40], "sl" + "k_" + hex[:64]},
+		"Square": {"sq0" + "atp-" + mix[:22], "EAA" + "A" + mix[:30] + "-" + mix[:30]}, "Stripe": {"sk_" + "live_" + mix[:24], "rk_" + "live_" + mix[:24], "whs" + "ec_" + mix[:32]},
+		"Supabase": {"sb_" + "secret_" + mix[:31], "sb" + "p_" + hex[:40]}, "Tailscale": {"tsk" + "ey-auth-" + mix[:17] + "-" + mix[:32]}, "Tavily": {"tvl" + "y-" + mix[:32]},
+		"Telegram": {"1234567890" + ":A" + "A" + mix[:33]}, "Twilio": {"S" + "K" + hex[:32]}, "Typeform": {"tf" + "p_" + mix[:44]}, "Vercel": {"vercel" + "_blob_rw_" + mix[:16] + "_" + mix[:30]},
+		"Voiceflow": {"V" + "F.DM." + hex[:24] + "." + mix[:16]}, "Weights & Biases": {"wan" + "db_v1_" + mix[:27] + "_" + mix[:49]}, "WooCommerce": {"c" + "s_" + hex[:40], "c" + "k_" + hex[:40]},
+		"xAI": {"xa" + "i-" + mix[:80]}, "Zapier": {"https://hooks.zapier" + ".com/hooks/catch/1234567/" + low[:7]},
+	}
+	hook, err := os.ReadFile("testdata/pre-commit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, _ := strings.Cut(string(hook), "\nservices='\n")
+	list, _, _ = strings.Cut(list, "\n'\n")
+	p := newRequest(t)
+	p.git("config", "core.hooksPath", ".githooks")
+	files := map[string]string{}
+	for i, line := range strings.Split(list, "\n") {
+		service, _, _ := strings.Cut(line, ": ")
+		if len(keys[service]) == 0 {
+			t.Errorf("no made-up key for %q", service)
+		}
+		for j, key := range keys[service] {
+			// The name of the variable gives nothing away: only the form of the key can.
+			for form, line := range []string{`x "` + key + `"`, "x=" + key, `"x\n` + key + `"`} {
+				file := fmt.Sprintf("src/%d-%d-%d.txt", i, j, form)
+				files[file] = service
+				p.write(file, line+"\n")
+			}
+		}
+		delete(keys, service)
+	}
+	for service := range keys {
+		t.Errorf("%q is not in the hook's list", service)
+	}
+	p.git("add", "--all")
+	said, _ := p.tryCommit()
+	for file, service := range files {
+		if !strings.Contains(said, file+"\n") {
+			t.Errorf("let a key of %s through, %s", service, file)
+		}
+	}
+}
+
+// A name with a long run of zeros, as migrations have, is a file name and no stand-in for a key.
+func TestPreCommitHookNamesFile(t *testing.T) {
+	p := newRequest(t)
+	p.git("config", "core.hooksPath", ".githooks")
+	p.write("00000000000000_init", "sk_"+"live_"+strings.Repeat("aB3d", 6)+"\n")
+	p.git("add", "--all")
+	if said, err := p.tryCommit(); err == nil || !strings.Contains(said, "\n00000000000000_init\n") {
+		t.Errorf("%v\n%s", err, said)
+	}
+}
+
+// A tool that breaks in the middle of the search leaves no answer, which is not a clean one.
+func TestPreCommitHookBrokenSearch(t *testing.T) {
+	p := newRequest(t)
+	p.git("config", "core.hooksPath", ".githooks")
+	p.write("a.txt", "an ordinary line\n")
+	p.git("add", "--all")
+	broken := t.TempDir()
+	if err := os.WriteFile(filepath.Join(broken, "sed"), []byte("#!/bin/sh\nexit 2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", broken+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if said, err := p.tryCommit(); err == nil || !strings.Contains(said, "Refused: the search") {
+		t.Errorf("%v\n%s", err, said)
+	}
+}
+
+// A key of a service nobody listed is known by the name beside it.
+func TestPreCommitHookReadsNames(t *testing.T) {
+	random := "q7Rk2mZx9Lw4Tn8Vb3Yc6Hd1"
+	short := random[:12]
+	hex := "9f3ac07be1524d86a0b7" + "c35e18f2d49066ab71ce"
+	jwk := "f83OJ3D2xF1Bg8vub9tLe1gH" + "Mzv76WIn3yQ8u7ZkP0s"
+	pem := "-----BEGIN PRIVATE" + " KEY-----\n" + strings.Repeat("aB3d", 16)
+	for text, refuse := range map[string]bool{
+		`const apiKey = "` + random + `";`: true, "ACME_API_KEY=" + random: true, "acme_token: '" + random + "'": true,
+		`{"clientSecret": "` + random + `"}`: true, "CLOUDFLARE_API_TOKEN=" + hex: true, "X-Auth-Key: " + hex[:37]: true, "R2_SECRET_ACCESS_KEY=" + hex: true,
+		"Authorization: Bearer " + random: true, "acme deploy --token " + random: true, `const token: string = "` + random + `"`: true, "https://acme.io/?api_key=" + random: true,
+		"a token, then api_key = " + random: true,
+		"DB_PASSWORD=" + short:              true, "PGPASSWORD='" + short + "' psql": true,
+		"Server=tcp:db.acme.io;User ID=app;Password=" + short + ";": true, "jdbc:postgresql://db.acme.io/app?user=app&password=" + short: true,
+		"clickhouse" + "://app:" + short + "@db.acme.io/app": true,
+
+		`os.environ["ACME_API_KEY"] = "` + random + `"`: true, `config['client_secret'] = '` + random + "'": true, `"{\"api_key\": \"` + random + `\"}"`: true,
+		"ACME_API_KEY_PROD=" + random: true, "ACME_TOKEN_2=" + random: true, "SMTP_PASS=" + short: true, "<password>" + short + "</password>": true,
+		`ACME_TOKEN="` + random + `.Zp5Xw2"`: true, "s3://AK" + "IAA1B2A1B2A1B2A1B2:x@bucket": true, "url=x%3DAK" + "IAA1B2A1B2A1B2A1B2": true,
+		`{"kty":"RSA","d":"` + strings.Repeat("aB3d", 170) + `aB3"}`: true, `{"kty":"EC","crv":"P-521","d":"` + strings.Repeat("aB3d", 22) + `"}`: true,
+
+		"DB_PASSWORD='q7Rk2mZ" + "x9Lw4.Tn8Vb3'": true, "PASSWORD='q7Rk2&m" + "Zx9Lw4Tn8'": true, `headers["X-Api-Key"] = "` + random + `"`: true,
+		"define('AUTH_KEY', '" + random + "')": true, `os.getenv("API_KEY", "` + random + `")`: true, `process.env.API_KEY || "` + random + `"`: true,
+		"TOTP_SECRET=JBSWY3DPEHPK" + "3PXPJBSWY3DPEHPK3PXP": true, "API_TOKEN=q7rk2mzx9lw4" + "tn8vb3yc6hd1": true,
+		strings.Repeat(`e.token=t(n),`, 400) + `api_key:"` + random + `",` + strings.Repeat("e=1,", 400): true,
+
+		"PrivateKey = " + jwk + "=": true, "VAPID_PRIVATE_KEY=" + jwk: true, "PRIVATE_KEY=0x" + hex + hex[:24]: true,
+		`{"kty":"EC","crv":"P-256","d":"` + jwk + `"}`: true, "tls.key: " + base64.StdEncoding.EncodeToString([]byte(pem)): true,
+		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "RSA PRIVATE", 1))):                 true,
+		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "EC PRIVATE", 1))):                  true,
+		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "OPENSSH PRIVATE", 1))):             true,
+		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "ENCRYPTED PRIVATE", 1))):           true,
+		"key: MIIEvQIBADANBgkq" + "hkiG9w0BAQEFAASC" + strings.Repeat("aB3d", 16):                                                  true,
+		"key: MIIEpAIBAAKC" + "AQEA" + strings.Repeat("aB3d", 16):                                                                  true,
+		"key: MC4CAQAwBQYDK2Vw" + "BCIEI" + strings.Repeat("aB3d", 10) + "a":                                                       true,
+		"key: MIGHAgEAMBMGByqG" + "SM49AgEGCCqGSM49AwEHBG0w" + strings.Repeat("aB3d", 16):                                          true,
+		"tls.key: " + base64.StdEncoding.EncodeToString([]byte(strings.Replace(pem, "PRIVATE", "OPENSSH PRIVATE", 1)))[:64] + "\n": true,
+		"Private-Lines: 8\n" + strings.Repeat("aB3d", 16):                                                                          true,
+		"-----BEGIN SSH2 ENCRYPTED PRIVATE" + " KEY-----\n" + strings.Repeat("aB3d", 16):                                           true,
+		"x eyJhbGciOiJIUzI1NiJ9" + ".eyJyb2xlIjoic2VydmljZV9yb2xlIn0." + strings.Repeat("aB3d", 10):                                true,
+
+		`const apiKey = "` + random + `" // not a secret`: false, "ACME_API_KEY=your-api-key-goes-here-1": false, "apiKey = process.env.ACME_API_KEY_2": false,
+		`tokenKey: "checkout-extension-2-settings-page"`: false, "const token = generateTokenForUser2(user)": false, "API_KEY=${ACME_API_KEY_V2_PRODUCTION}": false,
+		"password = 'correct-horse-battery-1'": false, `"password": "$2b$10$q7Rk2mZx9Lw4Tn8Vb3Yc6Hd1"`: false, "GITHUB_TOKEN=gh" + "p_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": false,
+		"TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA": false, "private_key: /etc/ssl/acme/private/server-1.key": false,
+		"commit " + hex: false, "sha256:4b1d" + strings.Repeat("0a1b2c", 10): false, "api_key_id=" + random: false, "bypass " + short: false, `PASS="\x1b[32mPASS"`: false,
+		`apiKey: "${ACME_API_KEY_V2}-aB3daB3daB3d"`: false, `"token": "The token a1b2c3 is not valid for shop 42"`: false, `"integrity": "sha512-` + random + random + `=="`: false, "CLOUDFLARE_ACCOUNT_ID=" + hex[:32]: false,
+		"-----BEGIN CERTIFICATE-----\n" + "MIIDdzCCAl+gAwIBAgIEAgAAuTANBgkq" + "hkiG9w0BAQUFADBaMQswCQYDVQQG": false,
+		"key: MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A" + strings.Repeat("aB3d", 16):                                  false,
+		`const wasm = "AGFzbQEAAAAB` + "AK" + `IARBC0YNDCAFIANCKIhwZlYAJ/fwBgAn9"`:                            false, `wasm = "AGFzbQ` + "AT" + `BBACAEEPkJIAMoAgghBCADKAIMCzYCIAA"`: false,
+		"x eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0." + strings.Repeat("aB3d", 10): false,
+		`<path d="M12.5 3v4a1 1 0 0 0 1 1h4M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11"/>`:                                          false,
+	} {
+		t.Run(fmt.Sprintf("%.40s, refused: %v", text, refuse), func(t *testing.T) {
+			p := newRequest(t)
+			p.git("config", "core.hooksPath", ".githooks")
+			p.write("src/a.txt", text+"\n")
+			p.git("add", "--all")
+			if said, err := p.tryCommit(); (err != nil) != refuse {
+				t.Errorf("%s\n%s", text, said)
+			}
+		})
+	}
 }
 
 // The place is free again after a run, so the next one doesn't wait.

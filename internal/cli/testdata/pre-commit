@@ -28,16 +28,132 @@ if [ -n "$files" ]; then
   exit 1
 fi
 
-# Anthropic and OpenAI, Stripe, GitHub, AWS, Google, Slack, Shopify, Meta, npm.
-secret='[^A-Za-z0-9]sk-(ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20}|(sk|rk)_live_[A-Za-z0-9]{16}|whsec_[A-Za-z0-9]{24}'
-secret="$secret|gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|(AKIA|ASIA)[A-Z0-9]{16}"
-secret="$secret|AIza[A-Za-z0-9_-]{30}|xox[abprs]-[A-Za-z0-9-]{20}|shp(at|ca|pa|ss)_[A-Fa-f0-9]{30}"
-secret="$secret|EAA[A-Za-z0-9]{80}|npm_[A-Za-z0-9]{36}"
+# One service a line. A new service is a new line here, and a made-up key in the test of istack-cli.
+# Many of the formats come from gitleaks (MIT licence, github.com/gitleaks/gitleaks).
+# < is the start of a word and > its end, for a key that could be part of a longer one. << is stricter,
+# for a key that base64 could hold by chance: a single + or / before it doesn't count as a start.
+services='
+1Password: ops_eyJ[A-Za-z0-9+/]{40}|<A3-[A-Z0-9]{6}-[A-Z0-9]{6}-?[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}
+Adobe: <p8e-[A-Za-z0-9_-]{32}
+age: AGE-SECRET-KEY-1[A-Z0-9]{58}
+Airtable: <pat[A-Za-z0-9]{14}\.[a-f0-9]{64}
+Aiven: AVNS_[A-Za-z0-9_-]{19}
+Alibaba: <<LTAI[A-Za-z0-9]{20}
+Anthropic: <sk-ant-[A-Za-z0-9_-]{20}
+Apify: apify_api_[A-Za-z0-9]{30}
+Artifactory: <<AKCp[A-Za-z0-9]{69}
+Atlassian: <<AT(ATT|CTT|BB)[A-Za-z0-9]{4}[A-Za-z0-9+/_=-]{24}|BBDC-[A-Za-z0-9+/_@-]{40}
+AWS: <<(AKIA|ASIA)[A-Z0-9]{16}|<<ABSK[A-Za-z0-9+/]{100}
+Azure: <[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.-]{31}
+Baseten: <b10_[A-Za-z0-9]{8}\.[A-Za-z0-9]{32}
+Brevo: xkeysib-[a-f0-9]{64}|xsmtpsib-[a-f0-9]{64}
+Buildkite: bkua_[a-z0-9]{40}
+CircleCI: CCIPAT_[A-Za-z0-9]{22}_[a-f0-9]{40}
+ClickHouse: <<4b1d[A-Za-z0-9]{38}>
+Clojars: CLOJARS_[a-z0-9]{60}
+Cloudflare: cf(k|ut|at|ast|oat)_[A-Za-z0-9_-]{40}|v1\.0-[a-f0-9]{24}-[a-f0-9]{100}|eyJhIjoi[A-Za-z0-9+/_-]{100}
+Contentful: CFPAT-[A-Za-z0-9_-]{43}
+crates.io: <<cio[A-Za-z0-9]{32}>
+Databricks: <dapi[a-f0-9]{32}
+Deno: <dd[pw]_[A-Za-z0-9]{36}
+DigitalOcean: do[opr]_v1_[a-f0-9]{64}
+Discord: <[MNO][A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27}|discord(app)?\.com/api/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60}
+Docker: dckr_[po]at_[A-Za-z0-9_-]{27}
+Doppler: <dp\.(ct|pt|st|sa|scim|audit)\.([a-z0-9_-]+\.)?[A-Za-z0-9]{40}
+Duffel: duffel_(live|test)_[A-Za-z0-9_=-]{43}
+Dynatrace: dt0[a-z][0-9]{2}\.[A-Z0-9]{24}\.[A-Z0-9]{64}
+EasyPost: <<EZ[AT]K[A-Za-z0-9]{54}
+ElevenLabs: <sk_[a-f0-9]{48}
+Figma: <fig[a-z]_[A-Za-z0-9_-]{40}
+Firebase: [A-Za-z0-9_-]{8,}:APA91b[A-Za-z0-9_-]{100}
+Flutterwave: FLWSECK(_TEST)?-[A-Za-z0-9]{12}
+Fly.io: <fo1_[A-Za-z0-9_-]{43}|<fm[12][ar]?_[A-Za-z0-9+/]{100}
+Frame.io: fio-u-[A-Za-z0-9_=-]{64}
+GitHub: gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}
+GitLab: gl(pat|ptt|rt|dt|ft|oas|soat|agent|imt|ffct)-[A-Za-z0-9_-]{20}|glcbt-[A-Za-z0-9]{1,5}_[A-Za-z0-9_-]{20}|GR1348941[A-Za-z0-9_-]{20}
+Google: <<AIza[A-Za-z0-9_-]{30}|GOCSPX-[A-Za-z0-9_-]{28}|<ya29\.[A-Za-z0-9_-]{30}
+Grafana: glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}|glc_[A-Za-z0-9+/]{32}
+Groq: <gsk_[A-Za-z0-9]{40}
+HashiCorp: <hv[sbr]\.[A-Za-z0-9_-]{24}|[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60}
+Heroku: HRKU-[A-Za-z0-9_-]{36}
+HubSpot: <pat-(na|eu|ap)[0-9]-[a-f0-9]{8}-[a-f0-9]{4}-
+Hugging Face: <hf_[A-Za-z]{34}|api_org_[A-Za-z]{34}
+Infracost: <ico-[A-Za-z0-9]{32}
+Klaviyo: <pk_([A-Za-z0-9]{6}_)?[a-f0-9]{34}
+Langfuse: <sk-lf-[a-f0-9]{8}-[a-f0-9]{4}-
+LangSmith: lsv2_[a-z]{2}_[a-f0-9]{32}
+LaunchDarkly: <(api|sdk)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[a-f0-9]{4}-[a-f0-9]{12}
+Linear: lin_(api|oauth)_[A-Za-z0-9]{40}
+Mailchimp: <[a-f0-9]{32}-us[0-9]{1,2}
+MailerSend: mlsn\.[a-f0-9]{64}
+Mailgun: ([^A-Za-z0-9_-]|\\[nrt])key-[a-f0-9]{32}|([^A-Za-z0-9-]|\\[nrt])[a-f0-9]{32}-[a-f0-9]{8}-[a-f0-9]{8}>
+MaxMind: [A-Za-z0-9]{6}_[A-Za-z0-9]{29}_mmk
+Meta: <<EAA[A-Za-z0-9]{80}
+Microsoft Teams: \.webhook\.office\.com/webhookb2/[a-f0-9-]{36}@
+MongoDB Atlas: mdb_sa_sk_[A-Za-z0-9_-]{40}
+Neon: <npg_[A-Za-z0-9]{12}|napi_[a-z0-9]{60}
+New Relic: NRAK-[A-Z0-9]{27}
+Notion: <ntn_[A-Za-z0-9]{40}|<secret_[A-Za-z0-9]{43}
+npm: npm_[A-Za-z0-9]{36}
+NVIDIA: nvapi-[A-Za-z0-9_-]{60}
+Octopus Deploy: <API-[A-Z0-9]{26}
+OpenAI: <sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20}|<sk-[A-Za-z0-9]{20}T3BlbkFJ
+OpenRouter: sk-or-v1-[a-f0-9]{64}
+OpenShift: sha256~[A-Za-z0-9_-]{43}
+Paddle: pdl_(live|sdbx)_apikey_[A-Za-z0-9_]{40}
+Perplexity: pplx-[A-Za-z0-9]{48}
+Pinecone: pcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{50}
+PlanetScale: pscale_(pw|tkn|oauth)_[A-Za-z0-9_.=-]{32}
+PostHog: <ph[xsr]_[A-Za-z0-9_]{43}
+Postman: PMAK-[a-f0-9]{24}-[a-f0-9]{34}
+Prefect: <pnu_[A-Za-z0-9]{36}
+Pulumi: <pul-[a-f0-9]{40}
+PyPI: pypi-AgE[A-Za-z0-9_-]{50}
+Ramp: ramp_sec_[A-Za-z0-9]{48}
+ReadMe: rdme_[a-z0-9]{70}
+Replicate: <r8_[A-Za-z0-9_-]{37}
+Resend: ([^A-Za-z0-9_]|\\[nrt])re_[A-Za-z0-9]{6,}_[A-Za-z0-9]{16}
+RubyGems: rubygems_[a-f0-9]{48}
+Salesforce: <00D[A-Za-z0-9]{12,15}![A-Za-z0-9_.]{80}
+Scalingo: <tk-us-[A-Za-z0-9_-]{48}
+SendGrid: <SG\.[A-Za-z0-9_-]{20,24}\.[A-Za-z0-9_-]{39}
+Sentry: sntrys_eyJ[A-Za-z0-9+/_=-]{60}|sntryu_[a-f0-9]{64}
+Shippo: shippo_live_[a-f0-9]{40}
+Shopify: shp[a-z]{2,3}_[A-Fa-f0-9]{30}|prtapi_[A-Za-z0-9]{20}
+Slack: xox[abeoprs]-[A-Za-z0-9-]{20}|xoxe\.xox[bp]-|xapp-[0-9]-[A-Z0-9]+-[0-9]+-[a-z0-9]{20}|hooks\.slack\.com/(services|workflows|triggers)/[A-Za-z0-9+/]{40}
+Sonar: <sq[apu]_[a-f0-9]{40}
+Sourcegraph: <(sgp_|slk_)[A-Za-z0-9_]{40}
+Square: <sq0[a-z]{3}-[A-Za-z0-9_-]{22}|<<EAAA[A-Za-z0-9_-]{60}
+Stripe: (sk|rk)_live_[A-Za-z0-9]{16}|whsec_[A-Za-z0-9]{24}
+Supabase: sb_secret_[A-Za-z0-9_-]{20}|<sbp_[a-f0-9]{40}
+Tailscale: tskey-[a-z]+-[A-Za-z0-9]+-[A-Za-z0-9]{20}
+Tavily: tvly-[A-Za-z0-9-]{30}
+Telegram: <[0-9]{8,10}:AA[A-Za-z0-9_-]{33}
+Twilio: <SK[a-f0-9]{32}
+Typeform: tfp_[A-Za-z0-9_-]{40}
+Vercel: vercel_blob_rw_[A-Za-z0-9]{16}_[A-Za-z0-9]{30}
+Voiceflow: <VF\.(DM\.|WS\.)?[a-f0-9]{24}\.[A-Za-z0-9]{16}
+Weights & Biases: wandb_v1_[A-Za-z0-9]{27}_[A-Za-z0-9]{40}
+WooCommerce: <c[ks]_[a-f0-9]{40}
+xAI: <xai-[A-Za-z0-9_-]{70}
+Zapier: hooks\.zapier\.com/hooks/catch/[0-9]+/[A-Za-z0-9]{6}
+'
+escape='\\\\[nrt]|%[0-9A-F][0-9A-F]'
+secret=$(printf '%s' "$services" | sed -e '/^$/d' -e 's/^[^:]*: //' -e "s#<<#([^A-Za-z0-9+/]|//|$escape)#g" -e "s#<#([^A-Za-z0-9]|$escape)#g" -e 's#>#([^A-Za-z0-9-]|$)#g')
+# A token that says who you are, whoever made it: three parts, each in base64.
+secret="$secret|[^A-Za-z0-9]eyJ[A-Za-z0-9_-]{17,}\\.eyJ[A-Za-z0-9_-]{17,}\\.[A-Za-z0-9_-]{20}"
 # A private key with the start of the key itself: programs carry the first line alone.
 secret="$secret|PRIVATE KEY( BLOCK)?-----(\\\\r)?[^A-Za-z0-9+/]*[A-Za-z0-9][A-Za-z0-9+/]{39}"
+# The same key without its first line, packed in base64 once more, or in JSON (the "d" of a JWK).
+secret="$secret|[^A-Za-z0-9+/](MII[A-Za-z0-9+/]{3}IB(ADANBgkqhkiG|AAKC)|MI[GH][A-Za-z0-9+/]AgEAMB[A-Z]GByqGSM49|MHcCAQEE|MC4CAQAwBQYDK2V)[A-Za-z0-9+/]{20}"
+secret="$secret|LS0tLS1CRUdJTi[A-Za-z0-9+/]{0,24}(UFJJVkFURSBLRV|QUklWQVRFIEtFW|BSSVZBVEUgS0VZ)"
+secret="$secret|\"d\": *\"[A-Za-z0-9_-]{43,}\""
 # A database address with a password. The last @ is where the host starts. A bare name such as db is
 # a container on this machine, except for the names Render gives its databases (dpg-... and red-...).
-secret="$secret|(postgres(ql)?|postgis|mysql2?|mariadb|mongodb|rediss?|amqps?|sqlserver|mssql)(\\+[a-z0-9]+)?://[^]:/@\"',; ]*:[^]/\"'<> ]+@([A-Za-z0-9-]+\\.[A-Za-z0-9]|(dpg|red)-[a-z0-9]{10}|\\[[0-9A-Fa-f])"
+secret="$secret|(postgres(ql)?|postgis|pgsql|cockroachdb|redshift|mysql2?|mariadb|mongodb|clickhouse|rediss?|valkeys?|amqps?|sqlserver|mssql)(\\+[a-z0-9]+)?://[^]:/@\"',; ]*:[^]/\"'<> ]+@([A-Za-z0-9-]+\\.[A-Za-z0-9]|(dpg|red)-[a-z0-9]{10}|\\[[0-9A-Fa-f])"
+# What awk below marks: a random value whose name says it is a secret.
+mark=$(printf '\001')
+secret="$secret|$mark"
 
 # What makes such an address harmless: a host on this machine or in an example, or a stand-in for
 # the password, such as $PASSWORD, ${password}, %s, [password], *** or postgres.
@@ -45,21 +161,85 @@ host='(localhost|127\.[0-9.]+|0\.0\.0\.0|\[::1]|host\.docker\.internal|([A-Za-z0
 ends='([^A-Za-z0-9.-]|\.[^A-Za-z0-9]|\.?$)'
 password='(\$[A-Z_][A-Z0-9_]*|\$[A-Za-z_]+|\$?\{+[^}]*}+|\$\([^)]*\)|%[a-z]|%\([^)]*\)s|\[[^]]*]|\*+|postgres|password|changeme)'
 port=':[0-9]{2,5},'
+# Only a line with one of these can hold a secret. The rest skip the long list, which is slow.
+maybe=": .*($mark|://.*@|[A-Za-z0-9+/_-]{16})"
 
-found=$(lines | tr -d '\000' | awk '
+found=$(lines | tr -d '\000\001' | awk '
+  # Random text jumps between small letters, capitals and digits. Words and names in code rarely do.
+  # One without capitals, or without small letters, has fewer jumps to make.
+  function random(text,   i, c, kind, last, jumps, share) {
+    for (i = 1; i <= length(text); i++) {
+      c = substr(text, i, 1)
+      kind = c ~ /[0-9]/ ? 1 : c ~ /[A-Z]/ ? 2 : c ~ /[a-z]/ ? 3 : 0
+      if (!kind) continue
+      if (last && kind != last && !(last == 2 && kind == 3)) jumps++
+      last = kind
+    }
+    share = jumps / length(text)
+    if (text !~ /[0-9]/) return share >= 0.35
+    return share >= (text ~ /[a-z]/ && text ~ /[A-Z]/ ? 0.22 : 0.15)
+  }
+  # api_key = "...", DB_PASSWORD=..., "clientSecret": "...", --token ..., Password=...; and the like:
+  # this finds the key of a service that is not in the list.
+  function named(line,   low, name, quote, end, value) {
+    low = tolower(line)
+    while (match(low, /(secret|token|passw(or)?d|passphrase|(^|[^a-z])pass|pwd|bearer|(api|secret|private|access|auth|account|encryption|signing|master|service)[_-]?key)([_-]?(key|base|value|prod|production|live|staging|dev|test|old|new|[0-9]+))*\\?["\047`]?[])]*( *: *string)?( *([:=>,]+|\|\||\?\?) *| +)\\?["\047`]?/)) {
+      name = substr(low, RSTART, RLENGTH)
+      low = substr(low, RSTART + RLENGTH)
+      line = substr(line, length(line) - length(low) + 1)
+      quote = substr(name, length(name))
+      # In quotes, everything up to the next quote is the value. Without them, settings.password2 and
+      # newToken(user) are names in code and not values. A $ starts a variable, or a password
+      # already hashed, and a backslash a color for the terminal.
+      if (quote ~ /["\047`]/ && (end = index(line, quote)) > 1) {
+        value = substr(line, 1, end - 1)
+        if (value ~ /^[$]|[ <>]|[$][{(]|[{][{]|\\[a-z0-9]/) continue
+      } else {
+        if (!match(line, /^[A-Za-z0-9+\/=_~!@#%^*?|-]+/)) continue
+        value = substr(line, 1, RLENGTH)
+        if (substr(line, RLENGTH + 1, 1) ~ /[.($\[{]/) continue
+      }
+      if (length(value) >= (name ~ /pass|pwd/ ? 12 : 20) && random(value)) return 1
+    }
+    return 0
+  }
+  # A packed script is one long line, and reading it over and over for each name takes minutes.
+  function named_in(line,   parts, n, i) {
+    if (length(line) < 2000) return named(line)
+    n = split(line, parts, /[,;{}]/)
+    for (i = 1; i <= n; i++) if (named(parts[i])) return 1
+    return 0
+  }
+  # Left out: a made-up key in a guide, such as ghp_xxxxxxxx, and the example token of jwt.io.
+  # A picture or a program has few words among its bytes: only those go on, or it takes minutes.
+  function show(line,   words, n, i) {
+    if (line ~ /xxxxxxxx|XXXXXXXX|000000000000|\.eyJzdWIiOiIxMjM0NTY3ODkw/)
+      gsub(/[A-Za-z0-9_-]*(xxxxxxxx|XXXXXXXX|000000000000|\.eyJzdWIiOiIxMjM0NTY3ODkw)[A-Za-z0-9_-]*/, "", line)
+    if (line !~ /[\002-\010\016-\037]/) { print file ": " line; return }
+    n = split(line, words, /[^\t -~]+/)
+    for (i = 1; i <= n; i++) if (length(words[i]) > 15) print file ": " words[i]
+  }
   /^diff --git /       { hunk = 0 }
   /^\+\+\+ / && !hunk  { file = substr($0, 7); next }
   /^@@/                { hunk = 1; key = 0; next }
   hunk && /^[+ ]/ {
     line = substr($0, 2)
     new = /^\+/
-    if (new) print file ": " line
+    if (new) show(line)
+    if (new && line !~ /not a secret/ && named_in(line)) print file ": \001"
     # The lines after the first one of a private key: a few may say how it is locked.
     if (key > 0) { key--; if (new) print file ": PRIVATE KEY-----" line }
-    if (line ~ /END [A-Z ]*PRIVATE KEY/) key = 0
-    else if (line ~ /BEGIN [A-Z ]*PRIVATE KEY/ && line !~ /not a secret/) key = 5
+    if (line ~ /END [A-Z0-9 ]*PRIVATE KEY/) key = 0
+    else if (line ~ /BEGIN [A-Z0-9 ]*PRIVATE KEY|^Private-Lines: / && line !~ /not a secret/) key = 5
   }
-' | sed -E -e "s#@$host$ends#@ #g" -e "s#:$password@#:@#g" -e "s#$port#,#g" | grep -E -e "$secret" | grep -v 'not a secret' | cut -d: -f1 | sort -u)
+  END { print "the search is complete: \001" }
+' | grep -E -e "$maybe" | sed -E -e "s#@$host$ends#@ #g" -e "s#:$password@#:@#g" -e "s#$port#,#g" | grep -E -e "$secret" | grep -v 'not a secret' | cut -d: -f1 | sort -u)
+# Without its last line the search broke on the way, and an empty answer says nothing.
+if ! echo "$found" | grep -q '^the search is complete$'; then
+  echo "Refused: the search for secrets broke, so nobody knows whether this commit holds one." >&2
+  exit 1
+fi
+found=$(echo "$found" | grep -v '^the search is complete$')
 if [ -n "$found" ]; then
   echo "Refused: a new line in these files looks like a key or a password. Read it from an environment variable:" >&2
   echo "$found" >&2
