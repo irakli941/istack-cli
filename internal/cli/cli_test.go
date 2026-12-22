@@ -25,6 +25,9 @@ import (
 // The tests stand in for the GitHub CLI by putting this test program on PATH under its name.
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "gh" {
+		if dir := os.Getenv("FAKE_RELEASE_DIR"); dir != "" {
+			os.Exit(fakeRelease(dir, os.Args[1:]))
+		}
 		if dir := os.Getenv("FAKE_GH_DIR"); dir != "" {
 			os.Exit(fakeGitHub(dir, os.Args[1:]))
 		}
@@ -888,7 +891,7 @@ func TestCommandLine(t *testing.T) {
 		code, out := run(t.Context(), t.TempDir(), "", "selftest", "--all")
 		expect(t, code, out, cli.Error, `istack: unknown command "selftest"`)
 	})
-	for _, command := range []string{"docs", "doctor", "format-edited", "version"} {
+	for _, command := range []string{"docs", "doctor", "format-edited", "update", "version"} {
 		t.Run(command+" with an argument", func(t *testing.T) {
 			code, out := newRepo(t).istack(command, "--fix")
 			expect(t, code, out, cli.Error, "istack: "+command+" takes no arguments")
@@ -903,7 +906,7 @@ func TestCommandLine(t *testing.T) {
 			r := newRepo(t)
 			r.write("harness/checks", "istack: 3\ncheck lint: true\ncheck test: true\n")
 			code, out := r.istack(command)
-			expect(t, code, out, cli.Error, "needs istack level 3 and this istack knows up to 2. Install a newer one")
+			expect(t, code, out, cli.Error, "needs istack level 3 and this istack knows up to 2. Run: istack update")
 		})
 		t.Run(command+" in a project without harness/checks", func(t *testing.T) {
 			r := newRepo(t)

@@ -14,6 +14,7 @@ What teams that write code with agents at scale have published, and what istack 
 | [Anthropic, harness design](https://www.anthropic.com/engineering/harness-design-long-running-apps) | An agent grades its own work too kindly, so a separate one judges it. | The `review` rule |
 | [Anthropic, long-running agents](https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents) | An agent may not remove or edit a test to get it to pass. | The `guards` rule |
 | [OpenAI](https://openai.com/index/harness-engineering) | About 100 lines of instructions, lint messages that carry the fix, checks that docs are fresh. | Every refusal says what to do. `istack docs` |
+| [Copier](https://copier.readthedocs.io/en/latest/updating/) and [cruft](https://github.com/cruft/cruft), tools that keep projects in step with a template | The project records which version of the template it has. An update applies what changed since, and marks the lines both sides changed. | `istack update` and `harness/version` |
 
 ## Left out
 
@@ -21,3 +22,4 @@ What teams that write code with agents at scale have published, and what istack 
 - **Checks after every answer Claude gives.** They slow every step, and [Cursor](https://cursor.com/blog/continually-improving-agent-harness) took guardrails like that out as models got better. The merge is where it counts.
 - **Statuses sent to GitHub.** The proof in the pull request says the same, and works without GitHub Actions.
 - **A limit on the size of a pull request.** Small ones are easier to review, but no number fits every project.
+- **Updates that install themselves.** Someone may want to stay on an older version, and a new rule should arrive in a pull request that someone started.

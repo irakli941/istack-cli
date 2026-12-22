@@ -10,7 +10,9 @@ It is one file with no runtime and no dependencies. It runs the same on macOS an
 curl -fsSL https://raw.githubusercontent.com/irakli941/istack-cli/main/install.sh | sh
 ```
 
-The installer downloads the build for your machine from the [latest release](https://github.com/irakli941/istack-cli/releases/latest), checks it against the release's checksums, and puts it in `/usr/local/bin` or `~/.local/bin`. You don't need Go. Run it again to update.
+The installer downloads the build for your machine from the [latest release](https://github.com/irakli941/istack-cli/releases/latest), checks it against the release's checksums, and puts it in `/usr/local/bin` or `~/.local/bin`. You don't need Go.
+
+To update, run [`istack update`](#istack-update) in a project.
 
 If you have Go 1.26 or later, this works too:
 
@@ -37,13 +39,14 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 | `istack docs` | Finds broken links, orphan pages, stale pages, and pages that disagree about a feature's status. |
 | `istack doctor` | Tries the project's guards: the pre-push hook, the setting that makes git run it, and the Claude Code deny list. |
 | `istack format-edited` | Formats the file Claude Code just wrote. Claude Code calls it from a `PostToolUse` hook. |
+| `istack update` | [Brings istack to its latest release](#istack-update): the program on this machine and the files of this project. |
 | `istack record <check> <reason>` | Logs something a hook refused. The pre-push hook calls it after it has refused a push to `main`. |
 | `istack version` | Prints the version. |
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Everything passed. |
-| 1 | A check failed, a pull request was not merged, a test proved nothing, or `docs` or `doctor` found a problem. |
+| 1 | A check failed, a pull request was not merged, a test proved nothing, an update left lines to settle, or `docs` or `doctor` found a problem. |
 | 2 | `istack` could not do its job: a wrong command, a wrong `harness/checks`, or a tool it needs failed. |
 | 130 | You pressed Ctrl-C. |
 
@@ -108,6 +111,26 @@ istack prove go test ./internal/cart -run TestEmptyCart
 A test that passes with and without the fix proves nothing. `istack prove` runs the command with the fix. Then it takes everything but the tests back to where the branch left `main`, runs the command again, and puts the fix back. The test has to pass the first time and fail the second. Commit the fix and its test first. For a pull request that isn't based on `main`, name its base: `istack prove --base <branch> <command>`.
 
 `istack merge` finds the proof by itself. When the test or the fix changes after that, prove it again.
+
+## `istack update`
+
+One command, run in a project, brings both parts of istack to the latest release:
+
+1. **The program.** It downloads the release and replaces itself. It first checks with `gh attestation verify` that this repository's release workflow built the file from that release's tag.
+2. **The project's files:** the rules in `CLAUDE.md`, the skills, the git hooks, the settings, and the pages under `docs/` that came from the [template](https://github.com/irakli941/istack). Each release names one commit of the template, and that is what a project gets.
+
+The files arrive in a [worktree](https://git-scm.com/docs/git-worktree) beside the project, `../my-app-worktrees/istack-v0.3.0`, on a branch that starts from the newest `main`. The folder you work in is not touched, so you can update in the middle of something else. Nothing is committed, so `git diff HEAD` there shows the whole change. It then goes through a pull request and `istack merge` like any other.
+
+What the project changed stays:
+
+- git merges the template's changes into the project's files. A rule you added or reworded is still there.
+- When you and the template changed the same lines, both versions stay in the file between conflict marks, and git refuses to commit until they are settled. Only `.claude/settings.json` keeps your version until then, so the deny list stays on.
+- A file you deleted stays deleted. When the template changed it, the update says so, in case you only moved it. A file you changed stays when the template drops it.
+- Your own pages are never touched: `README.md`, `docs/hot.md`, `docs/product.md`, `docs/roadmap.md`, `docs/decisions.md` and `docs/owner-todo.md`.
+
+`harness/version` holds the version a project has, and the next update starts from it. A project without that file can update too: each file starts from the version of the template it is closest to. That first time, a file of the template that you deleted comes back once.
+
+Nothing updates by itself. A project that stays on an older version keeps working with a newer program, because [a newer program keeps the older rules](#updates-never-fail-a-passing-project).
 
 ## Pull request rules
 
@@ -196,18 +219,14 @@ A reader should skip fields it doesn't know, because later versions may add some
 
 ## Updates never fail a passing project
 
-`harness/checks` starts with a level, such as `istack: 2`. A rule that could fail a project that passes today ships as a new level, and a project moves to it by changing that line. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
+`harness/checks` starts with a level, such as `istack: 2`. A rule that could fail a project that passes today ships as a new level, and a project moves to it when it updates its files. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
 
 | Level | Adds |
 |---|---|
 | 1 | The checks, the docs lint, the deny list, the pre-push hook and the `screens` rule. |
 | 2 | The `review`, `fix` and `guards` rules, `tests:`, the pre-commit hook, three deny rules for merges, checks that can skip, and short output. |
 
-To move a project from level 1 to level 2:
-
-1. Copy `.githooks/pre-commit`, `.githooks/pre-push` and `.claude/settings.json` from the [istack template](https://github.com/irakli941/istack), and keep your own lines in the settings.
-2. In `harness/checks`, write `istack: 2`, add a `tests:` line, and add a `guards:` line for the linter's settings.
-3. Run `istack doctor`. It names what is still missing.
+`istack update` brings a project the files a new level needs. From level 1, write `istack: 2` in `harness/checks` afterwards, with a `tests:` line and a `guards:` line for the linter's settings. Then run `istack doctor`: it names what is still missing.
 
 ## Where the rules come from
 
@@ -229,7 +248,7 @@ These are in `harness/checks`, so `istack merge <n>` runs them on your machine b
 
 The tests make their own git repositories in temporary folders and need `git` on the `PATH`.
 
-A release is a tag: `git tag v0.3.0 && git push origin v0.3.0`. The [release workflow](.github/workflows/release.yml) builds, attests and publishes it.
+A release is a tag: `git tag v0.3.0 && git push origin v0.3.0`. Before it, put the newest commit of the template's `main` in `templateCommit` in `internal/update/files.go`. The workflow refuses a release that carries an older one. The [release workflow](.github/workflows/release.yml) builds, attests and publishes it.
 
 ## License
 

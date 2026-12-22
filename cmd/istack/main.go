@@ -11,6 +11,7 @@ import (
 
 	"github.com/irakli941/istack-cli/internal/cli"
 	"github.com/irakli941/istack-cli/internal/events"
+	"github.com/irakli941/istack-cli/internal/update"
 )
 
 // Set by the release build. A "go install" build reads the module's version instead.
@@ -34,15 +35,19 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "istack: %v\n", err)
 		return cli.Error
 	}
+	program, _ := os.Executable() // Only "istack update" needs it, and says so when it is missing.
 	return cli.Run(ctx, cli.Process{
-		Args:    os.Args[1:],
-		Dir:     dir,
-		Project: os.Getenv("CLAUDE_PROJECT_DIR"),
-		Version: buildVersion(),
-		Events:  events.Default(),
-		Stdin:   os.Stdin,
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
+		Args:     os.Args[1:],
+		Dir:      dir,
+		Project:  os.Getenv("CLAUDE_PROJECT_DIR"),
+		Version:  buildVersion(),
+		Program:  program,
+		Exec:     syscall.Exec,
+		Template: update.Released,
+		Events:   events.Default(),
+		Stdin:    os.Stdin,
+		Stdout:   os.Stdout,
+		Stderr:   os.Stderr,
 	})
 }
 
