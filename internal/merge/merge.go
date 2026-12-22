@@ -180,8 +180,7 @@ func checked(ctx context.Context, cfg config.Config, o check.Options) (summary s
 	if summary, err = check.Passed(ctx, o.Root); err != nil {
 		return "", err
 	}
-	// What a check skipped for can be there by now.
-	if summary != "" && !strings.Contains(summary, "- skip ") {
+	if summary != "" {
 		fmt.Fprintln(o.Stdout, "Every check already passed on exactly these files")
 		return summary, nil
 	}
@@ -210,12 +209,13 @@ func land(ctx context.Context, o check.Options, request pull.Request, summary st
 	if err != nil {
 		return false, err
 	}
-	if request.Head != head {
+	pushed := request.Head != head
+	if pushed {
 		if _, err := git.Output(ctx, o.Root, "push", "origin", "HEAD:refs/heads/"+request.Branch); err != nil {
 			return false, err
 		}
 	}
-	seen, err := settled(ctx, o, head, len(request.Checks) > 0)
+	seen, err := settled(ctx, o, head, pushed, len(request.Checks) > 0)
 	if err != nil {
 		return false, err
 	}
@@ -243,7 +243,7 @@ func land(ctx context.Context, o check.Options, request pull.Request, summary st
 	// A repository with a merge queue takes the request and merges later, or never.
 	after, err := pull.View(ctx, o.Root, o.PR, pull.ForMerge, o.Stderr)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("GitHub took the merge of PR %d, but whether it is merged can't be read. See: gh pr view %d (%w)", o.PR, o.PR, err)
 	}
 	if after.State != "MERGED" {
 		return false, refuse("GitHub put PR %d in its merge queue and has not merged it yet. Watch it with: gh pr view %d", o.PR, o.PR)
@@ -253,9 +253,9 @@ func land(ctx context.Context, o check.Options, request pull.Request, summary st
 }
 
 // settled waits until GitHub knows the pushed commit and whether it can be merged. A pull
-// request that had checks before gets them again. One that had none in a repository with
-// workflows gets a moment for them to start.
-func settled(ctx context.Context, o check.Options, head string, hasChecks bool) (pull.Request, error) {
+// request that had checks before gets them again. After a push, and in a repository with
+// workflows, GitHub's checks get a moment to start.
+func settled(ctx context.Context, o check.Options, head string, pushed, hadChecks bool) (pull.Request, error) {
 	started := time.Now()
 	_, noWorkflows := os.Stat(filepath.Join(o.Root, ".github", "workflows"))
 	for {
@@ -263,9 +263,16 @@ func settled(ctx context.Context, o check.Options, head string, hasChecks bool) 
 		if err != nil {
 			return pull.Request{}, err
 		}
-		if seen.Head == head && seen.Mergeable != "UNKNOWN" &&
-			(len(seen.Checks) > 0 || !hasChecks && (noWorkflows != nil || time.Since(started) > checksStart)) {
-			return seen, nil
+		if seen.Head == head && seen.Mergeable != "UNKNOWN" {
+			failed, running := seen.Unfinished()
+			has := len(seen.Checks) > 0
+			switch {
+			case len(failed) > 0 || len(running) > 0,
+				has && !pushed,
+				!hadChecks && !has && noWorkflows != nil,
+				(has || !hadChecks) && time.Since(started) > checksStart:
+				return seen, nil
+			}
 		}
 		if time.Since(started) > patience {
 			return pull.Request{}, refuse("GitHub has not caught up with the push after %s. Try again: the checks here won't run twice", patience)

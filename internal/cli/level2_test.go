@@ -254,31 +254,38 @@ func TestMerge(t *testing.T) {
 		code, out := p.istack("merge", "7")
 		expect(t, code, out, cli.Failed, "> types: exit 1", "Not merged: a check failed")
 	})
-	t.Run("tries again what a check skipped", func(t *testing.T) {
-		p := newRequest(t)
-		key := filepath.Join(t.TempDir(), "key")
-		p.write("harness/checks", level2+"check paid: test -e "+key+" || { echo no key; exit 77; }\n")
-		p.set("body", ready+"\nGuards changed: one more check\n")
-		p.push("a check that needs a key")
-		_, out := p.istack("check")
-		if !strings.Contains(out, "- skip paid: no key") {
-			t.Fatal(out)
+	builds := func(one, two map[string]any) []any {
+		one["startedAt"], two["startedAt"] = "2027-01-10T10:00:00Z", "2027-01-10T10:05:00Z"
+		for _, c := range []map[string]any{one, two} {
+			c["name"], c["workflowName"] = "build", "ci"
 		}
-		if err := os.WriteFile(key, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		code, out := p.istack("merge", "7")
-		expect(t, code, out, cli.OK, "- pass paid: 0s")
-	})
-	t.Run("counts the newest run of a check on GitHub", func(t *testing.T) {
-		p := newRequest(t)
-		p.set("statusCheckRollup", []any{
-			map[string]any{"name": "build", "workflowName": "ci", "conclusion": "SUCCESS", "startedAt": "2027-01-10T10:05:00Z"},
-			map[string]any{"name": "build", "workflowName": "ci", "conclusion": "CANCELLED", "startedAt": "2027-01-10T10:00:00Z"},
+		return []any{two, one}
+	}
+	for _, c := range []struct {
+		name   string
+		checks []any
+		code   int
+		want   string
+	}{
+		{"a cancelled check that ran again passes", builds(map[string]any{"conclusion": "CANCELLED"}, map[string]any{"conclusion": "SUCCESS"}), cli.OK, "Merged PR 7"},
+		{"a failed check that was started again passes", builds(
+			map[string]any{"conclusion": "FAILURE", "detailsUrl": "https://github.com/o/r/actions/runs/5/job/1"},
+			map[string]any{"conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/runs/5/job/2"}), cli.OK, "Merged PR 7"},
+		{"a check that failed for the push and passed for the pull request fails", builds(
+			map[string]any{"conclusion": "FAILURE", "detailsUrl": "https://github.com/o/r/actions/runs/5/job/1"},
+			map[string]any{"conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/runs/6/job/2"}), cli.Failed, "GitHub's own checks failed: build"},
+		{"a second run in the queue is waited for", []any{
+			map[string]any{"name": "build", "conclusion": "SUCCESS", "startedAt": "2027-01-10T10:00:00Z"},
+			map[string]any{"name": "build", "conclusion": "", "startedAt": "0001-01-01T00:00:00Z"},
+		}, cli.Failed, "still running"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newRequest(t)
+			p.set("statusCheckRollup", c.checks)
+			code, out := p.istack("merge", "7")
+			expect(t, code, out, c.code, c.want)
 		})
-		code, out := p.istack("merge", "7")
-		expect(t, code, out, cli.OK, "Merged PR 7")
-	})
+	}
 	t.Run("waits for GitHub's checks to start", func(t *testing.T) {
 		p := newRequest(t)
 		p.write(".github/workflows/ci.yml", "on: pull_request\n")
@@ -770,6 +777,20 @@ func TestPreCommitHook(t *testing.T) {
 		t.Setenv("LC_ALL", "en_US.UTF-8")
 		if refused, said := commit(t, "src/latin.txt", "caf\xe9 line\n"+secrets["Stripe"]); !refused {
 			t.Error("let it through: " + said)
+		}
+	})
+	t.Run("finds a key beside a file git needs a missing converter to show", func(t *testing.T) {
+		p := newRequest(t)
+		p.git("config", "core.hooksPath", ".githooks")
+		p.git("config", "diff.pdf.textconv", "no-such-program")
+		p.write(".gitattributes", "*.pdf diff=pdf\n")
+		p.write("a.pdf", "x\n")
+		p.write("z.txt", secrets["Stripe"]+"\n")
+		p.git("add", "--all")
+		cmd := exec.Command("git", "commit", "--quiet", "--message", "x")
+		cmd.Dir = p.dir
+		if out, err := cmd.CombinedOutput(); err == nil {
+			t.Error("let it through: " + string(out))
 		}
 	})
 	t.Run("lets a made-up key through when its line says so", func(t *testing.T) {

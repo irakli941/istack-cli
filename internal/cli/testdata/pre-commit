@@ -9,8 +9,10 @@
 # Any bytes are text here. Without this, macOS stops reading at the first one that isn't UTF-8.
 export LC_ALL=C
 
-git diff --cached --quiet
-if [ $? -gt 1 ]; then
+lines() {
+  git diff --cached -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR
+}
+if ! lines >/dev/null; then
   echo "Refused: git can't show what is in this commit, so nothing looked for secrets." >&2
   exit 1
 fi
@@ -29,7 +31,7 @@ secret="$secret|gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|(AKIA|ASIA
 secret="$secret|AIza[A-Za-z0-9_-]{30}|xox[abprs]-[A-Za-z0-9-]{20}|shp(at|ca|pa|ss)_[A-Fa-f0-9]{30}"
 secret="$secret|EAA[A-Za-z0-9]{80}|npm_[A-Za-z0-9]{36}|-----BEGIN [A-Z ]*PRIVATE KEY"
 
-found=$(git diff --cached -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR | awk '
+found=$(lines | awk '
   /^diff --git /       { hunk = 0 }
   /^\+\+\+ / && !hunk  { file = substr($0, 7); next }
   /^@@/                { hunk = 1; next }

@@ -74,7 +74,7 @@ guards: .golangci.yml
 
 `tests`, `screens` and `guards` can each have more than one line. A path is a [git pathspec](https://git-scm.com/docs/gitglossary#def_pathspec).
 
-`istack check` skips a command that still holds a `{{BLANK}}` from the template and says so in the summary. At level 2 a check can also skip itself: it ends with exit code 77, and its last line of output says why. `lint` and `test` can't.
+`istack check` skips a command that still holds a `{{BLANK}}` from the template and says so in the summary. At level 2 a check can also skip itself: it ends with exit code 77, and its last line of output says why. It stays skipped for `istack merge` until `istack check` runs again. `lint` and `test` can't skip.
 
 At level 2 a check that passes prints one line. A check that fails prints the last 100 lines of its output and the path of the whole log, so the reason is what Claude reads and not the 2,000 lines above it.
 

@@ -2,11 +2,14 @@
 package pull
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +36,7 @@ type Check struct {
 	Name, Conclusion string
 	Context, State   string
 	WorkflowName     string
+	DetailsURL       string `json:"detailsUrl"`
 	StartedAt        time.Time
 }
 
@@ -60,31 +64,36 @@ func View(ctx context.Context, root string, number int, fields string, stderr io
 }
 
 // Unfinished sorts GitHub's own checks into the ones that failed and the ones still running.
-// A check that ran more than once on a commit counts by its newest run.
 func (r Request) Unfinished() (failed, running []string) {
-	type key struct{ workflow, name, context string }
-	newest := map[key]int{}
-	for i, c := range r.Checks {
-		k := key{c.WorkflowName, c.Name, c.Context}
-		if last, ran := newest[k]; !ran || !c.StartedAt.Before(r.Checks[last].StartedAt) {
-			newest[k] = i
-		}
-	}
-	for i, c := range r.Checks {
-		if newest[key{c.WorkflowName, c.Name, c.Context}] != i {
-			continue
-		}
-		name, result := c.Name, c.Conclusion
-		if c.Context != "" {
-			name, result = c.Context, c.State
-		}
-		switch strings.ToUpper(result) {
+	for _, c := range r.Checks {
+		switch c.result() {
 		case "SUCCESS", "NEUTRAL", "SKIPPED":
 		case "", "PENDING", "EXPECTED":
-			running = append(running, name)
+			running = append(running, cmp.Or(c.Context, c.Name))
 		default:
-			failed = append(failed, name)
+			if !slices.ContainsFunc(r.Checks, c.replacedBy) {
+				failed = append(failed, cmp.Or(c.Context, c.Name))
+			}
 		}
 	}
 	return failed, running
+}
+
+func (c Check) result() string {
+	if c.Context != "" {
+		return strings.ToUpper(c.State)
+	}
+	return strings.ToUpper(c.Conclusion)
+}
+
+var workflowRun = regexp.MustCompile(`/runs/\d+`)
+
+// replacedBy reports whether later is a newer try of c: a job started again in the same run, or
+// any later run when c was cancelled. A push and a pull request can each start a run of one
+// workflow, and then both count.
+func (c Check) replacedBy(later Check) bool {
+	run := workflowRun.FindString(c.DetailsURL)
+	return c.Name == later.Name && c.WorkflowName == later.WorkflowName && c.Context == later.Context &&
+		later.StartedAt.After(c.StartedAt) &&
+		(c.result() == "CANCELLED" || run != "" && run == workflowRun.FindString(later.DetailsURL))
 }
