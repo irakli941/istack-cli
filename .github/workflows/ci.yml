@@ -10,7 +10,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # `istack merge` runs the tests on a Mac before it merges. GitHub's Macs can take half an
+        # hour to start, so they test main after the merge.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
         # The oldest Go the module allows (go.mod), and the one the releases are built with.
         go: ["1.26", "1.27"]
     runs-on: ${{ matrix.os }}

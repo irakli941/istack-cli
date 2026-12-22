@@ -225,6 +225,8 @@ golangci-lint run
 shellcheck install.sh internal/cli/testdata/pre-push internal/cli/testdata/pre-commit
 ```
 
+These are in `harness/checks`, so `istack merge <n>` runs them on your machine before a merge. GitHub runs them on Linux for a pull request, and on macOS too once it is merged.
+
 The tests make their own git repositories in temporary folders and need `git` on the `PATH`.
 
 A release is a tag: `git tag v0.3.0 && git push origin v0.3.0`. The [release workflow](.github/workflows/release.yml) builds, attests and publishes it.
