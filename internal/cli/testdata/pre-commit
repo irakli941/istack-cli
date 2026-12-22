@@ -1,0 +1,33 @@
+#!/bin/sh
+# A secret never gets into a commit. Once it is pushed, deleting it doesn't help: it has to be
+# replaced at the service it opens. Every Claude Code session and every `istack check` switches
+# this hook on, and `istack doctor` tries it.
+#
+# It names the file and never prints the line. A made-up key in a test is let through when its
+# line says "not a secret".
+
+files=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)\.env($|\.)' | grep -vE '\.(example|sample|template)$')
+if [ -n "$files" ]; then
+  echo "Refused: this file holds secrets and stays on this machine. Add it to .gitignore:" >&2
+  echo "$files" >&2
+  exit 1
+fi
+
+# Anthropic and OpenAI, Stripe, GitHub, AWS, Google, Slack, Shopify, Meta, npm, private keys.
+secret='sk-(ant|proj)-[A-Za-z0-9_-]{20}|(sk|rk)_live_[A-Za-z0-9]{16}|whsec_[A-Za-z0-9]{24}'
+secret="$secret|gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30}|(AKIA|ASIA)[A-Z0-9]{16}"
+secret="$secret|AIza[A-Za-z0-9_-]{30}|xox[abprs]-[A-Za-z0-9-]{20}|shp(at|ca|pa|ss)_[A-Fa-f0-9]{30}"
+secret="$secret|EAA[A-Za-z0-9]{80}|npm_[A-Za-z0-9]{36}|-----BEGIN [A-Z ]*PRIVATE KEY"
+
+found=$(git diff --cached -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --diff-filter=ACMR | awk '
+  /^diff --git /       { hunk = 0 }
+  /^\+\+\+ / && !hunk  { file = substr($0, 7); next }
+  /^@@/                { hunk = 1; next }
+  hunk && /^\+/        { print file ": " substr($0, 2) }
+' | grep -E -e "$secret" | grep -v 'not a secret' | cut -d: -f1 | sort -u)
+if [ -n "$found" ]; then
+  echo "Refused: a new line in these files looks like a key or a password. Read it from an environment variable:" >&2
+  echo "$found" >&2
+  echo 'If it is made up, write "not a secret" on the same line.' >&2
+  exit 1
+fi

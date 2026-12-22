@@ -4,21 +4,19 @@ package check
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"syscall"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/irakli941/istack-cli/internal/config"
 	"github.com/irakli941/istack-cli/internal/events"
 	"github.com/irakli941/istack-cli/internal/git"
+	"github.com/irakli941/istack-cli/internal/pull"
+	"github.com/irakli941/istack-cli/internal/shell"
 )
-
-// ErrInterrupted is returned when Ctrl-C stopped the run.
-var ErrInterrupted = errors.New("interrupted")
 
 // Options says where to run and where to print.
 type Options struct {
@@ -28,6 +26,14 @@ type Options struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	Events events.Log
+}
+
+// run is one run of the checks as it goes.
+type run struct {
+	Options
+	cfg     config.Config
+	summary []string
+	failed  string // the first check that failed
 }
 
 // Run runs the checks of cfg in order and stops at the first failure. Every run also switches
@@ -42,111 +48,173 @@ func Run(ctx context.Context, cfg config.Config, o Options) (bool, error) {
 		}
 	}
 
-	held, err := takePlace(ctx, o.Stdout)
-	if err != nil {
+	r := &run{Options: o, cfg: cfg}
+	// The pull request's own rules answer in seconds, so they go before checks that take minutes.
+	if o.PR != 0 && cfg.Level >= 2 {
+		if err := r.pullRequest(ctx); err != nil {
+			return false, err
+		}
+	}
+	if err := r.checks(ctx); err != nil {
 		return false, err
 	}
-	defer held.Close()
-
-	var summary []string
-	passed, failed := true, ""
-	for _, c := range cfg.Checks {
-		switch {
-		case !passed:
-			summary = append(summary, "- not run: "+c.Name)
-		case len(config.Blanks(c.Command)) > 0:
-			summary = append(summary, fmt.Sprintf("- skip %s: not chosen yet", c.Name))
-		default:
-			fmt.Fprintf(o.Stdout, "\n> %s: %s\n", c.Name, c.Command)
-			started := time.Now()
-			var reason string
-			reason, err = shell(ctx, o, c.Command)
-			if err != nil {
-				return false, err
-			}
-			if reason != "" {
-				passed, failed = false, c.Name
-			}
-			o.record(c.Name, reason)
-			summary = append(summary, fmt.Sprintf("- %s %s: %ds", verdict(passed), c.Name, int(time.Since(started).Seconds())))
-		}
-	}
-	if o.PR != 0 && passed {
-		var note string
-		passed, note = screens(ctx, o, cfg.Screens)
-		if passed {
-			o.record("screens", "")
-		} else {
-			failed = "screens"
-			o.record("screens", note)
-		}
-		summary = append(summary, fmt.Sprintf("- %s screens: %s", verdict(passed), note))
+	if o.PR != 0 && cfg.Level < 2 && r.failed == "" {
+		r.verdict(pull.Screens(ctx, o.Root, cfg, o.PR, o.Stderr))
 	}
 
 	// The line without a check closes the run. A run that was stopped never writes it.
-	if passed {
-		o.record("", "")
+	if r.failed == "" {
+		r.record("", "")
 	} else {
-		o.record("", failed+" failed")
+		r.record("", r.failed+" failed")
+	}
+	fmt.Fprintf(o.Stdout, "\n## Local checks (%s, %s)\n%s\n", revision(ctx, o.Root), now(), strings.Join(r.summary, "\n"))
+	return r.failed == "", nil
+}
+
+func now() string { return time.Now().UTC().Format("2006-01-02 15:04 UTC") }
+
+func (r *run) pullRequest(ctx context.Context) error {
+	request, err := pull.View(ctx, r.Root, r.PR, r.Stderr)
+	if err != nil {
+		return err
+	}
+	verdicts, err := pull.Rules(ctx, r.Root, r.cfg, request)
+	if err != nil {
+		return err
+	}
+	for _, v := range verdicts {
+		r.verdict(v)
+	}
+	return nil
+}
+
+func (r *run) verdict(v pull.Verdict) {
+	word, reason := "pass", ""
+	if !v.Passed {
+		word, reason = "FAIL", v.Note
+		r.fail(v.Rule)
+	}
+	r.record(v.Rule, reason)
+	r.summary = append(r.summary, fmt.Sprintf("- %s %s: %s", word, v.Rule, v.Note))
+}
+
+func (r *run) fail(name string) {
+	if r.failed == "" {
+		r.failed = name
+	}
+}
+
+// checks runs the project's own commands. When all of them pass on a commit with nothing beside
+// it, the pass is kept, so the merge of the same files doesn't run them again.
+func (r *run) checks(ctx context.Context) error {
+	first := len(r.summary)
+	if r.failed == "" {
+		held, err := takePlace(ctx, r.Stdout)
+		if err != nil {
+			return err
+		}
+		defer held.Close()
+	}
+	clean := git.Clean(ctx, r.Root) == nil
+	files, _ := git.Output(ctx, r.Root, "rev-parse", "HEAD^{tree}")
+
+	for _, c := range r.cfg.Checks {
+		switch {
+		case r.failed != "":
+			r.summary = append(r.summary, "- not run: "+c.Name)
+		case len(config.Blanks(c.Command)) > 0:
+			r.summary = append(r.summary, fmt.Sprintf("- skip %s: not chosen yet", c.Name))
+		default:
+			if err := r.check(ctx, c); err != nil {
+				return err
+			}
+		}
 	}
 
-	fmt.Fprintf(o.Stdout, "\n## Local checks (%s, %s)\n", revision(ctx, o.Root), time.Now().UTC().Format("2006-01-02 15:04 UTC"))
-	for _, line := range summary {
-		fmt.Fprintln(o.Stdout, line)
+	if r.failed != "" || !clean {
+		return nil
 	}
-	return passed, nil
+	after, err := git.Output(ctx, r.Root, "rev-parse", "HEAD^{tree}")
+	if err != nil || after != files || git.Clean(ctx, r.Root) != nil {
+		return nil //nolint:nilerr // A checkout that moved while it was checked only means the pass is not kept.
+	}
+	return keepPass(ctx, r.Root, files, r.summary[first:])
+}
+
+func (r *run) check(ctx context.Context, c config.Check) error {
+	fmt.Fprintf(r.Stdout, "\n> %s: %s\n", c.Name, c.Command)
+	started := time.Now()
+	env := []string{events.RunEnv + "=" + r.Events.Run}
+	var result shell.Result
+	var err error
+	log := ""
+	if r.cfg.Level >= 2 {
+		if log, err = logFile(ctx, r.Root, c.Name); err != nil {
+			return err
+		}
+		result, err = shell.Quiet(ctx, r.Root, c.Command, log, env)
+	} else {
+		result, err = shell.Stream(ctx, r.Root, c.Command, r.Stdin, r.Stdout, r.Stderr, env)
+	}
+	if err != nil {
+		return err
+	}
+	took := int(time.Since(started).Seconds())
+
+	switch {
+	case result.Reason == "":
+		r.summary = append(r.summary, fmt.Sprintf("- pass %s: %ds", c.Name, took))
+		if log != "" {
+			fmt.Fprintf(r.Stdout, "pass, %ds\n", took)
+		}
+	case r.maySkip(c) && result.Skipped:
+		_, last, _ := cutLast(result.Tail)
+		r.summary = append(r.summary, fmt.Sprintf("- skip %s: %s", c.Name, last))
+		fmt.Fprintf(r.Stdout, "skipped: %s\n", last)
+		return nil // The log has passes and failures. This was neither.
+	default:
+		r.fail(c.Name)
+		r.summary = append(r.summary, fmt.Sprintf("- FAIL %s: %ds", c.Name, took))
+		if log != "" {
+			fmt.Fprintf(r.Stdout, "%s\nFAIL, %ds. The whole output: %s\n", result.Tail, took, log)
+		}
+	}
+	r.record(c.Name, result.Reason)
+	return nil
+}
+
+// maySkip reports whether a check can say that it had nothing to do. The linter and the tests
+// always have.
+func (r *run) maySkip(c config.Check) bool {
+	return r.cfg.Level >= 2 && c.Name != "lint" && c.Name != "test"
+}
+
+func cutLast(text string) (before, last string, found bool) {
+	if i := strings.LastIndexByte(text, '\n'); i >= 0 {
+		return text[:i], text[i+1:], true
+	}
+	return "", text, false
 }
 
 // record logs one check: passed when reason is empty.
-func (o Options) record(check, reason string) {
+func (r *run) record(check, reason string) {
 	result := events.Pass
 	if reason != "" {
 		result = events.Fail
 	}
-	o.Events.Record(events.Event{Project: o.Root, Command: "check", Check: check, Result: result, Reason: reason})
+	r.Events.Record(events.Event{Project: r.Root, Command: "check", Check: check, Result: result, Reason: reason})
 }
 
-func verdict(passed bool) string {
-	if passed {
-		return "pass"
+// logFile is where a check's output goes: one file for each check of each worktree, written over
+// by the next run.
+func logFile(ctx context.Context, root, name string) (string, error) {
+	gitDir, err := git.Output(ctx, root, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
 	}
-	return "FAIL"
-}
-
-// shell runs one check through /bin/sh, so a check is any command in any language. It returns
-// why the check failed, or "" when it passed.
-func shell(ctx context.Context, o Options, command string) (reason string, err error) {
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
-	cmd.Dir = o.Root
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.Stdin, o.Stdout, o.Stderr
-	cmd.Env = append(os.Environ(), events.RunEnv+"="+o.Events.Run)
-	// Ctrl-C reaches the check as the interrupt it expects, not as a kill.
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	cmd.WaitDelay = 10 * time.Second
-
-	err = cmd.Run()
-	var exit *exec.ExitError
-	switch {
-	case ctx.Err() != nil || interrupted(err):
-		return "", ErrInterrupted
-	case err == nil:
-		return "", nil
-	case errors.As(err, &exit):
-		return exit.Error(), nil
-	default:
-		return "", fmt.Errorf("can't run /bin/sh: %w", err)
-	}
-}
-
-// A Ctrl-C in the terminal reaches the check directly, and it can end before this process has
-// seen the signal.
-func interrupted(err error) bool {
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) {
-		return false
-	}
-	status, ok := exit.Sys().(syscall.WaitStatus)
-	return ok && status.Signaled() && status.Signal() == syscall.SIGINT
+	folder := filepath.Join(gitDir, "istack-logs")
+	return filepath.Join(folder, strings.ReplaceAll(name, "/", "-")+".log"), os.MkdirAll(folder, 0o700)
 }
 
 func revision(ctx context.Context, root string) string {
