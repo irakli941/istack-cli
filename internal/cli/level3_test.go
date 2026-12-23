@@ -662,3 +662,77 @@ func TestFormatStaged(t *testing.T) {
 		r.say(r.dir, "commit", "--quiet", "--message", "x")
 	})
 }
+
+func TestDoctorLevel3(t *testing.T) {
+	healthy := func(t *testing.T, format string) *request {
+		t.Helper()
+		p := newRequest(t)
+		p.write("harness/checks", level3+format)
+		p.git("config", "core.hooksPath", ".githooks")
+		return p
+	}
+	const format = "format: gofmt -w\n"
+	t.Run("passes a project whose guards all work, and counts no use", func(t *testing.T) {
+		p := healthy(t, format)
+		code, out := p.istack("doctor")
+		expect(t, code, out, cli.OK, "23 guards tried, 0 problems\n")
+		if got := p.uses(); got != nil {
+			t.Errorf("uses %q", got)
+		}
+	})
+	for name, line := range map[string]string{"no format line": "", "a blank one": "format: {{FORMAT_COMMAND}}\n"} {
+		t.Run("tries no formatter with "+name, func(t *testing.T) {
+			code, out := healthy(t, line).istack("doctor")
+			expect(t, code, out, cli.OK, "22 guards tried, 0 problems\n")
+		})
+	}
+	edit := func(p *request, file, from, to string) {
+		p.t.Helper()
+		text := p.read(file)
+		if !strings.Contains(text, from) {
+			p.t.Fatalf("%s has no %q", file, from)
+		}
+		p.write(file, strings.Replace(text, from, to, 1))
+	}
+	cases := map[string]struct {
+		damage func(p *request)
+		want   string
+	}{
+		"a hook that doesn't format": {
+			func(p *request) { edit(p, ".githooks/pre-commit", "istack format-staged ||", "true ||") },
+			"problem  .githooks/pre-commit: doesn't format what is staged",
+		},
+		"no hook for the skills Claude runs": {
+			func(p *request) { edit(p, ".claude/settings.json", `"matcher": "Skill"`, `"matcher": "Bash"`) },
+			`no "istack skill-used" hook on PostToolUse (matcher Skill), so`,
+		},
+		"no hook for typed commands": {
+			func(p *request) { edit(p, ".claude/settings.json", "istack skill-used || true", "true") },
+			`no "istack skill-used" hook on UserPromptExpansion, so`,
+		},
+		"a hook for only some typed commands": {
+			func(p *request) {
+				edit(p, ".claude/settings.json", `"UserPromptExpansion": [
+      {`, `"UserPromptExpansion": [
+      { "matcher": "ship",`)
+			},
+			`hook on UserPromptExpansion, so`,
+		},
+	}
+	for name, c := range cases {
+		t.Run("fails on "+name, func(t *testing.T) {
+			p := healthy(t, format)
+			c.damage(p)
+			code, out := p.istack("doctor")
+			expect(t, code, out, cli.Failed, c.want, "23 guards tried, 1 problems\n")
+		})
+	}
+	t.Run("level 2 tries neither", func(t *testing.T) {
+		p := newRequest(t)
+		p.git("config", "core.hooksPath", ".githooks")
+		p.write(".claude/settings.json", strings.ReplaceAll(p.read(".claude/settings.json"), "skill-used", "version"))
+		p.write("harness/checks", level2+format)
+		code, out := p.istack("doctor")
+		expect(t, code, out, cli.OK, "21 guards tried, 0 problems\n")
+	})
+}

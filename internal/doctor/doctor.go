@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/irakli941/istack-cli/internal/config"
 	"github.com/irakli941/istack-cli/internal/events"
 	"github.com/irakli941/istack-cli/internal/git"
 	"github.com/irakli941/istack-cli/internal/settings"
@@ -78,20 +79,23 @@ var commits = []commit{
 
 // Run tries each guard of the project at root, prints what it found and logs each problem. It
 // reports whether every guard works.
-func Run(ctx context.Context, root string, level int, out io.Writer, log events.Log) bool {
+func Run(ctx context.Context, root string, cfg config.Config, out io.Writer, log events.Log) bool {
 	rules := denied
 	var tried []error
 	for _, p := range pushes {
 		tried = append(tried, p.try(ctx, root))
 	}
-	if level >= 2 {
+	if cfg.Level >= 2 {
 		rules = slices.Concat(denied, deniedSince2)
 		for _, c := range commits {
 			tried = append(tried, c.try(ctx, root))
 		}
 	}
+	if cfg.Level >= 3 && cfg.Format != "" && len(config.Blanks(cfg.Format)) == 0 {
+		tried = append(tried, formats(ctx, root))
+	}
 	tried = append(tried, HooksOn(ctx, root))
-	tried = append(tried, settingsGuards(root, rules)...)
+	tried = append(tried, settingsGuards(root, cfg.Level, rules)...)
 	// A guard that was stopped has not failed.
 	if ctx.Err() != nil {
 		return false
@@ -135,23 +139,12 @@ func (p push) try(ctx context.Context, root string) error {
 // project added to the hook can fail there for want of the project's files, so only a refusal
 // that says so counts.
 func (c commit) try(ctx context.Context, root string) error {
-	dir, err := os.MkdirTemp("", "istack-doctor-")
+	dir, err := scratch(ctx, c.file, c.text)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	if err := os.WriteFile(filepath.Join(dir, c.file), []byte(c.text+"\n"), 0o600); err != nil {
-		return err
-	}
-	for _, args := range [][]string{{"init", "--quiet"}, {"add", "--force", c.file}} {
-		if _, err := git.Output(ctx, dir, args...); err != nil {
-			return err
-		}
-	}
-	cmd := exec.CommandContext(ctx, filepath.Join(root, filepath.FromSlash(preCommit)))
-	cmd.Dir = dir
-	cmd.Env = git.Environ()
-	said, err := cmd.CombinedOutput()
+	said, err := runPreCommit(ctx, root, dir)
 	var exit *exec.ExitError
 	ended := errors.As(err, &exit)
 	switch refused := ended && bytes.Contains(said, []byte("Refused")); {
@@ -161,6 +154,56 @@ func (c commit) try(ctx context.Context, root string) error {
 		return fmt.Errorf("%s: let %s into a commit", preCommit, c.what)
 	case !c.refuse && refused:
 		return fmt.Errorf("%s: refused %s", preCommit, c.what)
+	}
+	return nil
+}
+
+// scratch makes a repository of its own with one file staged in it.
+func scratch(ctx context.Context, file, text string) (string, error) {
+	dir, err := os.MkdirTemp("", "istack-doctor-")
+	if err != nil {
+		return "", err
+	}
+	err = os.WriteFile(filepath.Join(dir, file), []byte(text+"\n"), 0o600)
+	for _, args := range [][]string{{"init", "--quiet"}, {"add", "--force", file}} {
+		if err == nil {
+			_, err = git.Output(ctx, dir, args...)
+		}
+	}
+	if err != nil {
+		return "", errors.Join(err, os.RemoveAll(dir))
+	}
+	return dir, nil
+}
+
+// runPreCommit runs the project's pre-commit hook in the repository at dir.
+func runPreCommit(ctx context.Context, root, dir string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, filepath.Join(root, filepath.FromSlash(preCommit)))
+	cmd.Dir = dir
+	// A trial is no use of anything.
+	cmd.Env = append(git.Environ(), "ISTACK_EVENTS="+os.DevNull)
+	return cmd.CombinedOutput()
+}
+
+// formats tries that the pre-commit hook formats: a formatter that rewrites the staged file has
+// to show up in what is staged.
+func formats(ctx context.Context, root string) error {
+	dir, err := scratch(ctx, "file.txt", "as written")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	checks := filepath.Join(dir, filepath.FromSlash(config.Path))
+	if err := os.MkdirAll(filepath.Dir(checks), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(checks, []byte("istack: 1\nformat: echo formatted >\n"), 0o600); err != nil {
+		return err
+	}
+	// Whether the hook refused or failed is what the other trials are about.
+	_, _ = runPreCommit(ctx, root, dir)
+	if staged, _ := git.Output(ctx, dir, "show", ":file.txt"); staged != "formatted" {
+		return fmt.Errorf(`%s: doesn't format what is staged. It has to run "istack format-staged", and the istack on the PATH has to know that command`, preCommit)
 	}
 	return nil
 }
@@ -175,7 +218,7 @@ func HooksOn(ctx context.Context, root string) error {
 
 // settingsGuards tries the guards in the Claude Code settings: one result for each. Settings
 // that can't be read are one failed guard.
-func settingsGuards(root string, rules []denial) []error {
+func settingsGuards(root string, level int, rules []denial) []error {
 	s, err := settings.Load(root)
 	if _, unread := errors.AsType[*fs.PathError](err); unread {
 		return []error{fmt.Errorf("%s: can't read it, so the deny list is off", settings.Path)}
@@ -191,6 +234,13 @@ func settingsGuards(root string, rules []denial) []error {
 		var problem error
 		if !slices.Contains(s.Permissions.Deny, d.rule) {
 			problem = fmt.Errorf("%s: the deny list lacks %q, so nothing stops %s", settings.Path, d.rule, d.stops)
+		}
+		tried = append(tried, problem)
+	}
+	if level >= 3 {
+		var problem error
+		if missing := s.Uncounted(); len(missing) > 0 {
+			problem = fmt.Errorf(`%s: no "istack skill-used" hook on %s, so "istack parts" can't count the skills used`, settings.Path, strings.Join(missing, " and "))
 		}
 		tried = append(tried, problem)
 	}

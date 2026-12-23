@@ -195,7 +195,7 @@ func lintDocs(ctx context.Context, p Process) int {
 
 func tryGuards(ctx context.Context, p Process) int {
 	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
-		return doctor.Run(ctx, root, cfg.Level, p.Stdout, p.Events), nil
+		return doctor.Run(ctx, root, cfg, p.Stdout, p.Events), nil
 	})
 }
 
