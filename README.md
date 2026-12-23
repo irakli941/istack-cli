@@ -238,7 +238,7 @@ Bash(gh api *pulls/*/merge*)
 Bash(gh api *mergePullRequest*)
 ```
 
-The template's list has more than `istack doctor` asks for: the short form `git commit -n`, and each rule for a commit or a push once more for a command that starts with an option of git itself, such as `git -C ../app commit -n`.
+The template's list has more than `istack doctor` asks for: the short form `git commit -n`, the rules for `-n` and a force push once more for a command that starts with an option of git itself, such as `git -C ../app commit -n`, and a command that switches the hooks off with `-c core.hooksPath=`.
 
 ## The event log
 

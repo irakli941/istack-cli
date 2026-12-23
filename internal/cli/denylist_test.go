@@ -54,9 +54,6 @@ func TestDenyList(t *testing.T) {
 			"push origin work --force-with-lease",
 			"push -f",
 			"push origin work -f",
-			"push origin main",
-			"push origin main --tags",
-			"push origin HEAD:main",
 		} {
 			if command := git + " " + rest; !refused(t, settings.Permissions.Deny, command) {
 				t.Errorf("nothing stops %q", command)
@@ -66,6 +63,7 @@ func TestDenyList(t *testing.T) {
 			"commit -m x",
 			"commit -am x",
 			"commit --amend --no-edit",
+			`commit -m "Refuse a push to main, not to main-menu"`,
 			"push -u origin work",
 			"push origin main-menu",
 			"log --grep=commit -n 5",
@@ -76,7 +74,17 @@ func TestDenyList(t *testing.T) {
 			}
 		}
 	}
-	if !refused(t, settings.Permissions.Deny, "git -c core.hooksPath=/dev/null commit -m x") {
-		t.Error("nothing stops a commit with the hooks switched off")
+	// The pre-push hook refuses these however they are written, unless it is switched off.
+	for _, command := range []string{
+		"git push origin main",
+		"git push origin main --tags",
+		"git push origin HEAD:main",
+		"git -c core.hooksPath=/dev/null push origin HEAD:refs/heads/main",
+		"git -c core.hooksPath=/dev/null commit -m x",
+		"git -C ../app -c core.hookspath= commit -m x",
+	} {
+		if !refused(t, settings.Permissions.Deny, command) {
+			t.Errorf("nothing stops %q", command)
+		}
 	}
 }
