@@ -248,7 +248,7 @@ func (s *site) orphans() {
 			continue
 		}
 		from := s.linkedFrom[page]
-		if isSpec(page) {
+		if IsSpec(page) {
 			if !from[productPage] {
 				s.problem(page, "is an orphan: link it from its feature's row in %s", productPage)
 			}
@@ -272,7 +272,22 @@ func isIndex(page string) bool {
 	return rest == "README.md" || (strings.HasSuffix(rest, "/README.md") && strings.Count(rest, "/") == 1)
 }
 
-func isSpec(page string) bool {
+// Draft is what a spec's status line says until the spec was grilled.
+const Draft = "draft"
+
+// Status returns what the status line of a spec says, or "" when it has none or uses a word of
+// its own.
+func Status(text string) string {
+	return firstGroup(specStatus, withoutFences(strings.ReplaceAll(text, "\r\n", "\n")))
+}
+
+// Unbuilt reports whether a status is one that only a spec has. A runbook can be tested live too.
+func Unbuilt(status string) bool {
+	return status == Draft || status == "grilled" || status == "building"
+}
+
+// IsSpec reports whether a page is a spec by where it is.
+func IsSpec(page string) bool {
 	return strings.HasPrefix(page, specs) && page != specs+"README.md"
 }
 
@@ -282,7 +297,7 @@ func isLog(page string) bool {
 
 var (
 	featureLink = regexp.MustCompile(`\[([^\]]+)\]\(([^)#]+)\)`)
-	specStatus  = regexp.MustCompile(`(?m)^Status:[ \t]*(draft|grilled|building|built|tested live)\b`)
+	specStatus  = regexp.MustCompile(`(?m)^Status:[ \t*]*(draft|grilled|building|built|tested live)\b`)
 	adrPage     = regexp.MustCompile(`^docs/adr/(\d{4})-`)
 	adrStatus   = regexp.MustCompile(`(?m)^## Status\s+(\w+(?: by \d{4})?)`)
 )

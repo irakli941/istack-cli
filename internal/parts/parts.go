@@ -54,8 +54,9 @@ func (t tally) plus(other tally) tally {
 
 // table is the rows as they are written, and the uses no row has shown yet.
 type table struct {
-	out  io.Writer
-	uses map[string]tally
+	out   io.Writer
+	uses  map[string]tally
+	specs map[string]map[string]tally // the specs each grilling skill was asked about
 }
 
 func (t table) row(name, state string, used tally) {
@@ -64,6 +65,10 @@ func (t table) row(name, state string, used tally) {
 		last = used.last.Local().Format(date)
 	}
 	fmt.Fprintf(t.out, "%s\t%s\t%s\t%d\n", name, state, last, used.times)
+	specs := t.specs[strings.TrimSpace(name)]
+	for _, spec := range slices.Sorted(maps.Keys(specs)) {
+		t.row("  "+spec, "", specs[spec])
+	}
 }
 
 // take returns the uses of one part and leaves them out of what comes after.
@@ -91,7 +96,7 @@ func Show(ctx context.Context, root string, cfg config.Config, log events.Log, o
 	// istack's own are set aside first, so none of them is listed as a skill.
 	own := []string{Check, Merge, Prove, Formatter, Reminder}
 	var since, firstSkill time.Time
-	uses := map[string]tally{}
+	uses, specs := map[string]tally{}, map[string]map[string]tally{}
 	for _, u := range recorded {
 		if since.IsZero() || u.Time.Before(since) {
 			since = u.Time
@@ -100,13 +105,19 @@ func Show(ctx context.Context, root string, cfg config.Config, log events.Log, o
 			continue
 		}
 		uses[u.Part] = uses[u.Part].plus(tally{u.Time, 1})
+		for _, spec := range u.Specs {
+			if specs[u.Part] == nil {
+				specs[u.Part] = map[string]tally{}
+			}
+			specs[u.Part][spec] = specs[u.Part][spec].plus(tally{u.Time, 1})
+		}
 		if !slices.Contains(own, u.Part) && (firstSkill.IsZero() || u.Time.Before(firstSkill)) {
 			firstSkill = u.Time
 		}
 	}
 
 	columns := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	t := table{columns, uses}
+	t := table{columns, uses, specs}
 	fmt.Fprintln(columns, "PART\tSTATE\tLAST USED\tTIMES")
 	ownUses := make([]tally, len(own))
 	for i, part := range own {

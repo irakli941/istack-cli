@@ -61,7 +61,7 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 A project lists what a merge needs in one file, `harness/checks`:
 
 ```
-istack: 3
+istack: 4
 
 check docs: istack docs
 check harness: istack doctor
@@ -75,7 +75,7 @@ guards: .golangci.yml
 after infra: terraform apply
 ```
 
-- `istack: 3` is the rules level the project was written for. See [Updates never fail a passing project](#updates-never-fail-a-passing-project).
+- `istack: 4` is the rules level the project was written for. See [Updates never fail a passing project](#updates-never-fail-a-passing-project).
 - `check <name>: <command>` is one check. The command is any shell command and runs from the root of the project. Write the command itself, not the name of a script that holds it, such as one in `package.json`: changing this file needs a reason in the pull request, and changing that one doesn't. A project must have a check named `lint` and a check named `test`.
 - `format: <command>` is the formatter. istack runs it from the root of the project, once for each file, with the file's full path as its last argument. See [Formatting](#formatting).
 - `tests: <path>` is where the tests are: a folder such as `test`, or a pattern such as `*_test.go`. Level 2 needs at least one.
@@ -118,6 +118,8 @@ pstack            on, version 1.0.0                            23 Dec 2026  4
   pstack:deslop                                                23 Dec 2026  4
 /code-review      on                                           20 Dec 2026  2
 /security-review  on                                           never        0
+grilling          on                                           23 Dec 2026  2
+  docs/specs/cart.md                                           23 Dec 2026  2
 istack check      on                                           23 Dec 2026  9
 istack merge      on                                           22 Dec 2026  3
 istack prove      on                                           never        0
@@ -129,7 +131,7 @@ The first skill counted in this project ran on 1 Dec 2026 at 10:41. Any before t
 A skill counts when Claude calls it or you type it, not when Claude opens its file or runs its script.
 ```
 
-The rows are the plugins that `.claude/settings.json` switches on, with the skills of each that were used, then the skills in `.claude/skills/`, the two reviews Claude Code builds in, any other skill that was used, and istack's own parts. `claude plugin list` tells a plugin's version and state.
+The rows are the plugins that `.claude/settings.json` switches on, with the skills of each that were used, then the skills in `.claude/skills/`, with the specs that `grilling` and `grill-me` were asked about, the two reviews Claude Code builds in, any other skill that was used, and istack's own parts. `claude plugin list` tells a plugin's version and state.
 
 Skills are counted by two hooks in `.claude/settings.json` that run `istack skill-used`: `PostToolUse` with the matcher `Skill` for the skills Claude runs, and `UserPromptExpansion` for the commands you type. The second one is written `istack skill-used || true`, because an older `istack` exits with 2 there, and Claude Code would block the command you typed. Without the hooks the table says so. The first one has `"onFailure": "block"`, so on a machine without `istack` Claude is told that nothing is counted. The skill has run by then.
 
@@ -223,7 +225,19 @@ Nothing updates by itself. A project that stays on an older version keeps workin
 | `kind` | 3 | changes anything outside `docs/` | A line `Kind: feature` (people can do something new), `Kind: fix` (something worked wrong) or `Kind: other`. More than one can fit: `Kind: feature, fix`. |
 | `fix` | 2 | has a title that starts with `fix` or `bugfix`, or from level 3 the kind `fix` | An `istack prove` that passed, or `No failing test: <why>`. |
 | `feature` | 3 | has the kind `feature` or a title that starts with `feat` or `feature`, and changes anything outside `docs/` | A test added or changed under `tests:`, or `No test: <why>`. And `Tried: <what you did in the running app, and what you saw>`, or `Not tried: <why>`. |
+| `spec` | 4 | adds a spec or takes one out of draft, or gives another page in `docs/` a spec's status line | [A run of the grilling skill](#grilled-specs) that named the spec, or `No grilling run: <where it ran, or why not>`. |
 | `guards` | 2 | changes a guard, deletes a test file, ends with fewer tests, or switches off a test or a lint rule | `Guards changed: <why>`. |
+
+### Grilled specs
+
+Before anything is built on a spec, the `grilling` skill argues with it. A spec can say that this happened when it didn't, so the `spec` rule looks for a run of the skill. [The hooks that count skills](#istack-parts) also note which files under `docs/specs/` a run of `grilling` or `grill-me` named, so call the skill with the path: `/grilling docs/specs/cart.md`.
+
+- A spec needs a run when it is new, or was still `draft` on the base branch.
+- A draft can be merged without one while the pull request changes only `docs/`.
+- A spec that was past `draft` on the base branch is left alone.
+- A page elsewhere in `docs/` that newly says `Status: draft`, `grilled` or `building` has to move to `docs/specs/`.
+
+The rule sees that the skill ran and on which spec, not how good the questions were. Runs are counted on one machine. For a run in the cloud or on another computer, write where it was: `No grilling run: a cloud session, 10 Jan 2027`.
 
 ## What `istack docs` checks
 
@@ -309,6 +323,8 @@ Uses of parts and skills, which `istack parts` shows, have a file of their own, 
 {"time":"2027-01-10T14:30:05Z","project":"/Users/you/my-app","part":"pstack:deslop"}
 ```
 
+A run of `grilling` or `grill-me` also holds the specs it named, as `"specs":["docs/specs/cart.md"]`. Nothing else of what a skill was asked is kept.
+
 `project` is the main checkout of the repository, so what a worktree used counts for its project and stays after the worktree is deleted. The file is locked, rotated and private the way the event log is.
 
 ## Updates never fail a passing project
@@ -320,6 +336,7 @@ Uses of parts and skills, which `istack parts` shows, have a file of their own, 
 | 1 | The checks, the docs lint, the deny list, the pre-push hook and the `screens` rule. |
 | 2 | The `review`, `fix` and `guards` rules, `tests:`, the pre-commit hook, three deny rules for merges, checks that can skip, and short output. |
 | 3 | The `kind` and `feature` rules, `fix` by kind as well as by title, and two more guards in `istack doctor`: formatting at commit and the hooks that count skills. |
+| 4 | The `spec` rule. |
 
 `istack update` brings a project the files a new level needs. Write the new level in `harness/checks` afterwards. From level 1, add a `tests:` line and a `guards:` line for the linter's settings too. Then run `istack doctor`: it names what is still missing.
 

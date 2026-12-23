@@ -233,34 +233,38 @@ func (p Process) startedIn() string {
 // skillUsed records the skill a Claude Code hook tells of. It ignores what it can't use and
 // always exits 0: an exit code of 2 would block the command a person typed.
 func skillUsed(ctx context.Context, p Process, _ []string) int {
-	if skill := usedSkill(p.Stdin); skill != "" {
-		p.used(ctx, p.startedIn(), skill)
+	skill, asked := usedSkill(p.Stdin)
+	if project, err := git.Main(ctx, p.startedIn()); err == nil && skill != "" {
+		p.Events.Used(project, skill, asked)
 	}
 	return OK
 }
 
-// usedSkill reads the skill from what Claude Code sends a hook: Claude ran it with the Skill
-// tool, or a person typed it as a slash command.
-func usedSkill(hook io.Reader) string {
+// usedSkill reads the skill, and what it was asked, from what Claude Code sends a hook: Claude
+// ran it with the Skill tool, or a person typed it as a slash command.
+func usedSkill(hook io.Reader) (skill, asked string) {
 	var event struct {
 		Name      string `json:"hook_event_name"`
 		Tool      string `json:"tool_name"`
 		Expansion string `json:"expansion_type"`
 		Command   string `json:"command_name"`
+		Typed     string `json:"command_args"`
 		Input     struct {
 			Skill string `json:"skill"`
+			Args  any    `json:"args"` // Any other shape than text must not lose the skill.
 		} `json:"tool_input"`
 	}
 	if err := json.NewDecoder(hook).Decode(&event); err != nil {
-		return ""
+		return "", ""
 	}
 	switch {
 	case event.Name == "PostToolUse" && event.Tool == "Skill":
-		return event.Input.Skill
+		asked, _ = event.Input.Args.(string)
+		return event.Input.Skill, asked
 	case event.Name == "UserPromptExpansion" && event.Expansion == "slash_command":
-		return event.Command
+		return event.Command, event.Typed
 	}
-	return ""
+	return "", ""
 }
 
 // remindToSave answers the Claude Code hooks for the start of a session and for each time Claude
@@ -287,7 +291,7 @@ func remindToSave(ctx context.Context, p Process, _ []string) int {
 // used records that the project of dir used part. Outside a repository there is no project.
 func (p Process) used(ctx context.Context, dir, part string) {
 	if project, err := git.Main(ctx, dir); err == nil {
-		p.Events.Used(project, part)
+		p.Events.Used(project, part, "")
 	}
 }
 

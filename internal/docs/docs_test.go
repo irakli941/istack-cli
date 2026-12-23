@@ -343,3 +343,21 @@ func TestStaleness(t *testing.T) {
 		}
 	})
 }
+
+func TestStatus(t *testing.T) {
+	for text, want := range map[string]string{
+		"# Cart\nStatus: draft\n":                                "draft",
+		"# Cart\r\nStatus: grilled\r\n":                          "grilled",
+		"Checked: 1 Jan 2026\n\nStatus: **draft, not ready.**\n": "draft",
+		"Status: tested live (1 Jan 2026)\n":                     "tested live",
+		"Status: approved\n":                                     "",
+		"Status: drafty\n":                                       "",
+		"# How\n\n```\nStatus: draft\n```\n":                     "",
+		"The page says Status: draft at first.\n":                "",
+		"## Status\ndraft\n":                                     "",
+	} {
+		if got := docs.Status(text); got != want {
+			t.Errorf("Status(%q) = %q, want %q", text, got, want)
+		}
+	}
+}

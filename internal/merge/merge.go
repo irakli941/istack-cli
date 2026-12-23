@@ -77,7 +77,7 @@ func try(ctx context.Context, o check.Options, request pull.Request) (merged boo
 	if err != nil {
 		return false, err
 	}
-	verdicts, err := pull.Rules(ctx, o.Root, cfg, request)
+	verdicts, err := pull.Rules(ctx, o.Root, cfg, request, o.Events)
 	if err != nil {
 		return false, err
 	}

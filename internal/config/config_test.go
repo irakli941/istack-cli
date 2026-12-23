@@ -62,7 +62,7 @@ func TestParseRefuses(t *testing.T) {
 		{"two levels", "istack: 1\nistack: 1\n", `line 2: a second "istack:" line`},
 		{"a level that is not a number", "istack: one\n", `line 1: "istack: one" is not a level`},
 		{"level zero", "istack: 0\n", "is not a level"},
-		{"a level newer than this build", "istack: 4\n", "needs istack level 4 and this istack knows up to 3"},
+		{"a level newer than this build", "istack: 5\n", "needs istack level 5 and this istack knows up to 4"},
 		{"level 2 without the test files", "istack: 2\n", `has no "tests: <path>" line`},
 	}
 	for _, c := range cases {

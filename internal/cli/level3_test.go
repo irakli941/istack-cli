@@ -175,7 +175,7 @@ func TestParts(t *testing.T) {
 	t.Run("leaves out what other projects used", func(t *testing.T) {
 		r := newRepo(t)
 		other := newRepo(t)
-		r.log.Used(other.dir, "elsewhere")
+		r.log.Used(other.dir, "elsewhere", "")
 		code, out := r.istack("parts")
 		expect(t, code, out, cli.OK)
 		if strings.Contains(out, "elsewhere") {
