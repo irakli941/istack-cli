@@ -3,6 +3,7 @@ package cli_test
 import (
 	"encoding/json"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -147,7 +148,20 @@ func TestSpecRule(t *testing.T) {
 		p.remove("docs/specs/old.md")
 		p.write(cart, spec("grilled")+strings.Repeat("The same rule.\n", 20)+strings.Repeat("A new way.\n", 9))
 		p.commit("replace")
+		p.hook(p.dir, grilling("grilling", "docs/specs/old.md"))
 		check(t, p, cli.Failed, never)
+	})
+	t.Run("a settled spec that moves and gets a new status is left alone", func(t *testing.T) {
+		p := newProject(t)
+		p.git("checkout", "--quiet", "main")
+		p.write("docs/specs/old.md", spec("built")+strings.Repeat("The same rule.\n", 8))
+		p.commit("long")
+		p.git("push", "--quiet", "origin", "main")
+		p.git("checkout", "--quiet", "-B", "work")
+		p.git("mv", "docs/specs/old.md", cart)
+		p.write(cart, spec("tested live (1 Jan 2027)")+strings.Repeat("The same rule.\n", 8))
+		p.commit("move")
+		check(t, p, cli.OK, "- pass spec: no spec to grill yet")
 	})
 	t.Run("a draft can't leave the folder to be built on", func(t *testing.T) {
 		p := newProject(t)
@@ -269,9 +283,15 @@ func TestPartsNamesGrilledSpecs(t *testing.T) {
 func TestGrillingCountsForTheSpecItNamed(t *testing.T) {
 	const cart = "docs/specs/cart.md"
 	app, other := newRepo(t), newRepo(t)
+	t.Setenv("HOME", filepath.Dir(other.dir))
+	spaced := filepath.Join(filepath.Dir(app.dir), "my app")
+	if err := os.Rename(app.dir, spaced); err != nil {
+		t.Fatal(err)
+	}
+	app.dir = spaced
 	app.write("apps/web/docs/specs/cart.md", "x")
 	app.commit("app")
-	worktree := filepath.Join(t.TempDir(), "my work")
+	worktree := filepath.Join(t.TempDir(), "work")
 	app.git("worktree", "add", "--quiet", worktree, "-b", "work")
 	mine := func(specs ...string) map[string][]string { return map[string][]string{app.dir: specs} }
 	for _, c := range []struct {
@@ -283,7 +303,9 @@ func TestGrillingCountsForTheSpecItNamed(t *testing.T) {
 		{"skills:grilling", "./" + cart, mine(cart)},
 		{"grilling", "Grill " + app.dir + "/" + cart + ", both sides", mine(cart)},
 		{"grilling", "Grill " + worktree + "/" + cart, mine(cart)},
-		{"grilling", "/Users/me/deleted/" + cart, mine(cart)},
+		{"grilling", "~/" + filepath.Base(other.dir) + "/" + cart, map[string][]string{other.dir: {cart}}},
+		{"grilling", "/Users/me/deleted/" + cart, mine()},
+		{"grilling", "https://github.com/me/other/blob/main/" + cart, mine()},
 		{"grilling", "the spec `" + cart + "`.", mine(cart)},
 		{"grilling", "Is it in **" + cart + "**?", mine(cart)},
 		{"grilling", "(" + cart + "#edge-cases)", mine(cart)},
@@ -293,6 +315,7 @@ func TestGrillingCountsForTheSpecItNamed(t *testing.T) {
 		{"grilling", other.dir + "/" + cart + " and docs/specs/shop.md", map[string][]string{other.dir: {cart}, app.dir: {"docs/specs/shop.md"}}},
 		{"grilling", "apps/web/" + cart, mine()},
 		{"grilling", "all of docs/specs/ and docs/research/cart.md", mine()},
+		{"grilling", "apps/mobile/" + cart, mine()},
 		{"grilling", "", mine()},
 		{"code-review", cart, mine()},
 		{"my-grilling", cart, mine()},
@@ -313,5 +336,15 @@ func TestGrillingCountsForTheSpecItNamed(t *testing.T) {
 		if !maps.EqualFunc(got, c.want, slices.Equal) || len(uses) != len(c.want) {
 			t.Errorf("%s %q counted for %q, want %q", c.skill, c.asked, got, c.want)
 		}
+	}
+}
+
+func TestGrillingFromASubfolder(t *testing.T) {
+	r := newRepo(t)
+	r.write("apps/web/x", "x")
+	r.hook(filepath.Join(r.dir, "apps/web"), grilling("grilling", "docs/specs/cart.md"))
+	uses, err := r.log.Uses()
+	if err != nil || len(uses) != 1 || uses[0].Project != r.dir || !slices.Equal(uses[0].Specs, []string{"docs/specs/cart.md"}) {
+		t.Errorf("%v, %v", uses, err)
 	}
 }

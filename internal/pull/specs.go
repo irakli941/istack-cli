@@ -45,7 +45,11 @@ func (c change) spec() (bool, string, error) {
 		case p.now == docs.Draft && len(outside) == 0:
 			// Nothing is built on it yet.
 		default:
-			run, found := events.LastGrilling(uses, project, p.path, p.old)
+			names := []string{p.path}
+			if !p.rewritten || p.before == docs.Draft {
+				names = append(names, p.old)
+			}
+			run, found := events.LastGrilling(uses, project, names...)
 			if found {
 				grilled = append(grilled, p.path+" on "+run.Local().Format("2 Jan 2006 at 15:04"))
 			} else {
@@ -98,7 +102,7 @@ func (c change) changedPages() ([]page, error) {
 			p.old = p.path
 		case 'R':
 			p.old, p.path = fields[1], fields[2]
-			p.rewritten = fields[0] < "R090" // git writes how alike they are, from R050 to R100.
+			p.rewritten = fields[0] < "R075" // git writes how alike they are, from R050 to R100.
 			fields = fields[1:]
 		}
 		fields = fields[2:]

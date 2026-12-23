@@ -234,7 +234,7 @@ Before anything is built on a spec, the `grilling` skill argues with it. A spec 
 
 - A spec needs a run when it is new, or was still `draft` on the base branch.
 - A draft can be merged without one while the pull request changes only `docs/`.
-- A spec that was past `draft` on the base branch is left alone.
+- A spec that was past `draft` on the base branch is left alone, also when it moves. Moved and more than a quarter different, it counts as a new one.
 - A page elsewhere in `docs/` that newly says `Status: draft`, `grilled` or `building` has to move to `docs/specs/`.
 
 The rule sees that the skill ran and on which spec, not how good the questions were. It says nothing about a change that has no spec.
