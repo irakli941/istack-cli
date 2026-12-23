@@ -7,6 +7,7 @@
 # line says "not a secret". A step of your own goes at the end: istack doctor looks for "Refused".
 
 # Any bytes are text here. Without this, macOS stops reading at the first one that isn't UTF-8.
+locale=${LC_ALL-}
 export LC_ALL=C
 
 # --text reads what git calls binary too: a dump, a UTF-16 file, a file marked -diff. The lines
@@ -247,7 +248,9 @@ if [ -n "$found" ]; then
   exit 1
 fi
 
-# What is committed gets formatted last, whoever wrote it. A formatter never stops a commit.
+# What is committed gets formatted last, whoever wrote it. A formatter never stops a commit, and
+# reads text the way it does outside this hook.
+if [ -n "$locale" ]; then LC_ALL=$locale; else unset LC_ALL; fi
 if command -v istack >/dev/null 2>&1; then
   istack format-staged || true
 else

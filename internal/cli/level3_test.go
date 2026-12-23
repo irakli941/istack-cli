@@ -232,6 +232,14 @@ func TestParts(t *testing.T) {
 			rows(t, out, map[string]string{"pstack": c.state + " never 0"})
 		})
 	}
+	t.Run("finds a plugin's skills by the name the plugin gives itself", func(t *testing.T) {
+		r := newRepo(t)
+		r.write("plugin/.claude-plugin/plugin.json", `{"name":"poteto"}`)
+		t.Setenv("FAKE_CLAUDE_ANSWER", here(r, `[{"id":"pstack@pstack-claude","version":"1.0.0","enabled":true,"installPath":"HERE/plugin"}]`))
+		r.hook(r.dir, ran("poteto:deslop"))
+		_, out := r.istack("parts")
+		rows(t, out, map[string]string{"poteto": "on, version 1.0.0 " + today + " 1"})
+	})
 	t.Run("works on a machine without claude", func(t *testing.T) {
 		r := newRepo(t)
 		git, err := exec.LookPath("git")
@@ -593,6 +601,33 @@ func TestFormatStaged(t *testing.T) {
 			t.Errorf("committed %q", got)
 		}
 	})
+	t.Run("the formatter gets the locale the person has, not the hook's own", func(t *testing.T) {
+		for _, locale := range []string{"", "en_US.UTF-8"} {
+			t.Setenv("LC_ALL", locale)
+			r := formatting(t)
+			r.write("tidy.sh", `echo "locale:$LC_ALL" > "$1"`)
+			r.write("a.txt", "a\n")
+			r.git("add", "a.txt")
+			r.say(r.dir, "commit", "--quiet", "--message", "x")
+			if got := r.committed("a.txt"); got != "locale:"+locale {
+				t.Errorf("the formatter saw %q", got)
+			}
+		}
+	})
+	t.Run("doesn't wait for a helper the formatter leaves running", func(t *testing.T) {
+		r := formatting(t)
+		r.write("tidy.sh", "sleep 20 &\necho tidied >> \"$1\"\n")
+		r.write("a.txt", "a\n")
+		r.git("add", "a.txt")
+		start := time.Now()
+		r.say(r.dir, "commit", "--quiet", "--message", "x")
+		if took := time.Since(start); took > 15*time.Second {
+			t.Errorf("the commit took %v", took)
+		}
+		if got := r.committed("a.txt"); got != "a\ntidied" {
+			t.Errorf("committed %q", got)
+		}
+	})
 	for name, checks := range map[string]string{
 		"no format line":      passing,
 		"a blank format line": passing + "format: {{FORMAT_COMMAND}}\n",
@@ -681,12 +716,6 @@ func TestDoctorLevel3(t *testing.T) {
 			t.Errorf("uses %q", got)
 		}
 	})
-	for name, line := range map[string]string{"no format line": "", "a blank one": "format: {{FORMAT_COMMAND}}\n"} {
-		t.Run("tries no formatter with "+name, func(t *testing.T) {
-			code, out := healthy(t, line).istack("doctor")
-			expect(t, code, out, cli.OK, "22 guards tried, 0 problems\n")
-		})
-	}
 	edit := func(p *request, file, from, to string) {
 		p.t.Helper()
 		text := p.read(file)
@@ -694,6 +723,26 @@ func TestDoctorLevel3(t *testing.T) {
 			p.t.Fatalf("%s has no %q", file, from)
 		}
 		p.write(file, strings.Replace(text, from, to, 1))
+	}
+	t.Run("passes a hook whose own step fails before the formatting", func(t *testing.T) {
+		p := healthy(t, format)
+		edit(p, ".githooks/pre-commit", "# What is committed", "test -f package.json || exit 1\n# What is committed")
+		code, out := p.istack("doctor")
+		expect(t, code, out, cli.OK, "23 guards tried, 0 problems\n")
+	})
+	for _, matcher := range []string{".*", "^Skill$", "Edit|Skill"} {
+		t.Run("takes the matcher "+matcher, func(t *testing.T) {
+			p := healthy(t, format)
+			edit(p, ".claude/settings.json", `"matcher": "Skill"`, `"matcher": "`+matcher+`"`)
+			code, out := p.istack("doctor")
+			expect(t, code, out, cli.OK, "0 problems")
+		})
+	}
+	for name, line := range map[string]string{"no format line": "", "a blank one": "format: {{FORMAT_COMMAND}}\n"} {
+		t.Run("tries no formatter with "+name, func(t *testing.T) {
+			code, out := healthy(t, line).istack("doctor")
+			expect(t, code, out, cli.OK, "22 guards tried, 0 problems\n")
+		})
 	}
 	cases := map[string]struct {
 		damage func(p *request)

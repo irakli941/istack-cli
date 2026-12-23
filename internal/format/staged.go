@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/irakli941/istack-cli/internal/config"
 	"github.com/irakli941/istack-cli/internal/git"
@@ -163,7 +165,10 @@ func one(ctx context.Context, root, command, file string) (changed bool, problem
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command+` "$1"`, "format", path)
 	cmd.Dir = root
 	cmd.Env = git.Environ()
-	if said, err := cmd.CombinedOutput(); err != nil {
+	// A formatter can leave a helper running that holds on to its output. The commit doesn't wait
+	// for that one.
+	cmd.WaitDelay = time.Second
+	if said, err := cmd.CombinedOutput(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return false, lastLine(string(said), err)
 	}
 	after, err := os.ReadFile(path)

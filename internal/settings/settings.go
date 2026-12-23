@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -57,9 +58,10 @@ func (s Settings) Matchers(event, command string) []string {
 // skills Claude runs, one for the commands a person types.
 func (s Settings) Uncounted() []string {
 	const counts = "istack skill-used"
-	everything := func(matcher string) bool { return matcher == "" || matcher == "*" }
+	everything := func(matcher string) bool { return slices.Contains([]string{"", "*", ".*"}, matcher) }
 	skills := func(matcher string) bool {
-		return everything(matcher) || slices.Contains(strings.Split(matcher, "|"), "Skill")
+		matches, _ := regexp.MatchString("^(?:"+matcher+")$", "Skill")
+		return matches || everything(matcher)
 	}
 	var missing []string
 	if !slices.ContainsFunc(s.Matchers("PostToolUse", counts), skills) {

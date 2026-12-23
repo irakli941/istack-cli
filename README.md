@@ -125,7 +125,7 @@ Counted on this machine since 1 Dec 2026.
 
 The rows are the plugins that `.claude/settings.json` switches on, with the skills of each that were used, then the skills in `.claude/skills/`, the two reviews Claude Code builds in, any other skill that was used, and istack's own parts. `claude plugin list` tells a plugin's version and state.
 
-Skills are counted by two hooks in `.claude/settings.json` that run `istack skill-used`: `PostToolUse` with the matcher `Skill` for the skills Claude runs, and `UserPromptExpansion` for the commands you type. The second one is written `istack skill-used || true`, because an older `istack` exits with 2 there, and Claude Code would block the command you typed. Without the hooks the table says so.
+Skills are counted by two hooks in `.claude/settings.json` that run `istack skill-used`: `PostToolUse` with the matcher `Skill` for the skills Claude runs, and `UserPromptExpansion` for the commands you type. The second one is written `istack skill-used || true`, because an older `istack` exits with 2 there, and Claude Code would block the command you typed. Without the hooks the table says so. The first one has `"onFailure": "block"`, so on a machine without `istack` Claude is told that nothing is counted. The skill has run by then.
 
 ## `istack merge`
 

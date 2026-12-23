@@ -200,8 +200,11 @@ func formats(ctx context.Context, root string) error {
 	if err := os.WriteFile(checks, []byte("istack: 1\nformat: echo formatted >\n"), 0o600); err != nil {
 		return err
 	}
-	// Whether the hook refused or failed is what the other trials are about.
-	_, _ = runPreCommit(ctx, root, dir)
+	_, err = runPreCommit(ctx, root, dir)
+	if err != nil && HookFormats(root) {
+		// A step the project added failed for want of the project's files, before the formatting.
+		return nil
+	}
 	if staged, _ := git.Output(ctx, dir, "show", ":file.txt"); staged != "formatted" {
 		return fmt.Errorf(`%s: doesn't format what is staged. It has to run "istack format-staged", and the istack on the PATH has to know that command`, preCommit)
 	}

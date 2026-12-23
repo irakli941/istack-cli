@@ -149,7 +149,10 @@ func (t table) plugins(ctx context.Context, s settings.Settings, root, project s
 	slices.Sort(ids)
 	installed, known := installedPlugins(ctx, root)
 	for _, id := range ids {
-		name, _, _ := strings.Cut(id, "@")
+		here := slices.DeleteFunc(slices.Clone(installed), func(p plugin) bool {
+			return p.ID != id || p.ProjectPath != "" && !sameFolder(p.ProjectPath, root) && !sameFolder(p.ProjectPath, project)
+		})
+		name := pluginName(id, here)
 		var skills []string
 		var all tally
 		for _, part := range slices.Sorted(maps.Keys(t.uses)) {
@@ -160,7 +163,7 @@ func (t table) plugins(ctx context.Context, s settings.Settings, root, project s
 		}
 		state := "on, version unknown"
 		if known {
-			state = pluginState(id, installed, root, project)
+			state = pluginState(here)
 		}
 		t.row(name, state, all.plus(t.take(name)))
 		for _, part := range skills {
@@ -173,6 +176,7 @@ type plugin struct {
 	ID          string `json:"id"`
 	Version     string `json:"version"`
 	ProjectPath string `json:"projectPath"` // empty when it is installed for every project
+	InstallPath string `json:"installPath"`
 	Enabled     bool   `json:"enabled"`
 }
 
@@ -190,14 +194,26 @@ func installedPlugins(ctx context.Context, root string) ([]plugin, bool) {
 	return plugins, json.Unmarshal(out, &plugins) == nil
 }
 
-func pluginState(id string, installed []plugin, root, project string) string {
-	found := false
+// pluginName is what Claude Code puts before the names of a plugin's skills. The plugin says it
+// itself, and it can differ from the name a marketplace lists it under.
+func pluginName(id string, installed []plugin) string {
+	for _, p := range installed {
+		var manifest struct {
+			Name string `json:"name"`
+		}
+		data, err := os.ReadFile(filepath.Join(p.InstallPath, ".claude-plugin", "plugin.json"))
+		if err == nil && json.Unmarshal(data, &manifest) == nil && manifest.Name != "" {
+			return manifest.Name
+		}
+	}
+	name, _, _ := strings.Cut(id, "@")
+	return name
+}
+
+// pluginState tells whether a plugin is on, from where it is installed for this project.
+func pluginState(installed []plugin) string {
 	var versions []string
 	for _, p := range installed {
-		if p.ID != id || p.ProjectPath != "" && !sameFolder(p.ProjectPath, root) && !sameFolder(p.ProjectPath, project) {
-			continue
-		}
-		found = true
 		if p.Enabled {
 			versions = append(versions, p.Version)
 		}
@@ -205,7 +221,7 @@ func pluginState(id string, installed []plugin, root, project string) string {
 	slices.Sort(versions)
 	versions = slices.Compact(versions)
 	switch {
-	case !found:
+	case len(installed) == 0:
 		return "off: not installed on this machine"
 	case len(versions) == 0:
 		return "off: disabled"
