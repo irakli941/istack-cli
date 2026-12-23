@@ -43,6 +43,8 @@ type memory struct {
 	// The checkouts Claude worked in, and how far each transcript is read to find them.
 	Checkouts []string         `json:"checkouts"`
 	Read      map[string]int64 `json:"read"`
+	// The branches Claude made with a worktree. They stay when the worktree is removed.
+	Made []string `json:"made"`
 }
 
 // Sessions are forgotten after this long without a change.
@@ -184,6 +186,7 @@ Save it now, finished or not. It needs no pull request yet.
 - Commit it to a branch and push that branch. Never push to main: when the work is on main, make a branch for it first.
 - Leave out files and commits that aren't from your work in this session, and never commit a key or a password. A file that must stay on this machine goes in .gitignore.
 - When git refuses the push because the branch on GitHub has moved on, push to a new branch name. Never force it.
+- Commits that were merged already need nothing, also when GitHub has deleted their branch.
 If the person asked you not to commit or push, leave it as it is and say so in one line.
 Then give your answer again in short, because your last message may be the only one that is read.`)
 	return b.String()

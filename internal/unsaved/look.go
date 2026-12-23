@@ -21,13 +21,13 @@ type checkout struct {
 // checkouts lists every checkout of the repository of dir. The folder of one can be gone, while
 // its branch still has commits.
 func checkouts(ctx context.Context, dir string) ([]checkout, error) {
-	listed, err := git.Output(ctx, dir, "worktree", "list", "--porcelain", "-z")
+	listed, err := git.Output(ctx, dir, "worktree", "list", "--porcelain")
 	if err != nil {
 		return nil, err
 	}
 	var all []checkout
-	for _, line := range git.Paths(listed) {
-		key, value, _ := strings.Cut(line, " ")
+	for line := range strings.Lines(listed) {
+		key, value, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
 		if key == "worktree" {
 			all = append(all, checkout{path: value})
 			continue
@@ -183,6 +183,10 @@ func (m *memory) newCommits(ctx context.Context, dir string, own []checkout) ([]
 	if err != nil {
 		return nil, err
 	}
+	// The commits of a rebase are about to be replaced, so nothing is told until it is done.
+	if slices.ContainsFunc(own, func(c checkout) bool { return c.halfway(ctx) }) {
+		return nil, nil
+	}
 	been := map[string]bool{}
 	for _, c := range own {
 		been[c.commit] = true
@@ -190,13 +194,13 @@ func (m *memory) newCommits(ctx context.Context, dir string, own []checkout) ([]
 		for commit := range strings.FieldsSeq(moves) {
 			been[commit] = true
 		}
-		if c.branch == "" && !c.halfway(ctx) {
+		if c.branch == "" {
 			refs = append(refs, ref{name: "no branch, in " + c.path, commit: c.commit})
 		}
 	}
 	var fresh []ref
 	for _, r := range refs {
-		if !been[r.commit] || slices.Contains(m.Seen, r.commit) {
+		if !been[r.commit] && !slices.Contains(m.Made, r.name) || slices.Contains(m.Seen, r.commit) {
 			continue
 		}
 		// A commit seen long ago can be gone by now.

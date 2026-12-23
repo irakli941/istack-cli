@@ -148,7 +148,7 @@ Some work of this session is only on this machine, and is lost if the machine br
 
 Claude is told once about each file and commit. A file that was saved and then changed again counts as new. Claude is never held back twice in a row.
 
-It covers the folder the session was started in and the worktrees Claude worked in, with the branches that were checked out there. It finds those worktrees in the session's transcript: a command that went there or wrote there, or a file that was edited there. Looking at a worktree doesn't count, so the work of another session is left alone.
+It covers the folder the session was started in and the worktrees Claude worked in, with the branches that were checked out there. It finds those worktrees in the session's transcript: a command that worked or wrote there, or a file that was edited there. A command that only looks, such as `git status` or `cat`, doesn't count, so the work of another session is left alone.
 
 It stays silent:
 

@@ -87,18 +87,23 @@ func (s *session) told(pieces ...string) string {
 // runs adds a command Claude ran to the transcript.
 func (s *session) runs(command string) {
 	s.t.Helper()
-	s.record("assistant", map[string]any{"type": "tool_use", "name": "Bash", "input": map[string]string{"command": command}})
+	s.runsIn(s.dir, command)
+}
+
+func (s *session) runsIn(folder, command string) {
+	s.t.Helper()
+	s.record("assistant", folder, map[string]any{"type": "tool_use", "name": "Bash", "input": map[string]string{"command": command}})
 }
 
 // uses adds a file tool Claude used to the transcript.
 func (s *session) uses(tool, file string) {
 	s.t.Helper()
-	s.record("assistant", map[string]any{"type": "tool_use", "name": tool, "input": map[string]string{"file_path": file}})
+	s.record("assistant", s.dir, map[string]any{"type": "tool_use", "name": tool, "input": map[string]string{"file_path": file}})
 }
 
-func (s *session) record(kind string, content any) {
+func (s *session) record(kind, folder string, content any) {
 	s.t.Helper()
-	line, err := json.Marshal(map[string]any{"type": kind, "message": map[string]any{"content": []any{content}}})
+	line, err := json.Marshal(map[string]any{"type": kind, "cwd": folder, "message": map[string]any{"content": []any{content}}})
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -267,7 +272,6 @@ func TestUnsaved(t *testing.T) {
 		s.git("commit", "--quiet", "--allow-empty", "-m", "first")
 		s.write("CLAUDE.md", "mine")
 		s.commit("mine")
-		s.told("2 new commits on work\n")
 		s.git("switch", "--quiet", "main")
 		s.write("CLAUDE.md", "theirs")
 		s.commit("theirs")
@@ -323,9 +327,15 @@ func TestUnsaved(t *testing.T) {
 		other.write("half.txt", "x")
 		other.commit("half")
 		other.write("quarter.txt", "x")
-		s.record("user", map[string]any{"type": "tool_result", "content": "cd " + other.dir})
+		s.record("user", s.dir, map[string]any{"type": "tool_result", "content": "cd " + other.dir})
 		s.uses("Read", other.dir+"/half.txt")
 		s.runs("cat " + other.dir + "/half.txt; cd " + other.dir + "-2")
+		for _, look := range []string{
+			"git -C %s status", "cd %s && git log --oneline | head -3", "D=%s; diff a.txt $D/half.txt 2>/dev/null",
+			"cd %s\ngit --no-pager diff && ls", "(cd %s && git fetch -q)", "git -c color.ui=never -C %s show",
+		} {
+			s.runs(strings.ReplaceAll(look, "%s", other.dir))
+		}
 		s.silent("Stop")
 	})
 	t.Run("leaves the commits of another session alone, wherever it goes next", func(t *testing.T) {
@@ -357,14 +367,17 @@ func TestUnsaved(t *testing.T) {
 		s.told("1 new commit on during\n")
 	})
 	for name, path := range map[string]func(dir string) string{
-		"cd":                   func(dir string) string { return "cd " + dir + " && git status" },
-		"cd to a folder in it": func(dir string) string { return "cd " + dir + "/sub" },
-		"cd from beside":       func(string) string { return "ls; cd ../app-worktrees/mine" },
-		"two steps":            func(string) string { return "cd ../app-worktrees\ncd mine" },
-		"quotes":               func(dir string) string { return `cd "` + dir + `"` },
-		"git -C":               func(dir string) string { return "git -C " + dir + " status" },
+		"cd":                   func(dir string) string { return "cd " + dir + " && make" },
+		"cd to a folder in it": func(dir string) string { return "cd " + dir + "/sub && make" },
+		"cd from beside":       func(string) string { return "ls; cd ../app-worktrees/mine; git add ." },
+		"two steps":            func(string) string { return "cd ../app-worktrees\ncd mine\nmake" },
+		"quotes":               func(dir string) string { return `cd "` + dir + `" && make` },
+		"git -C":               func(dir string) string { return "git -C " + dir + " commit -m x" },
 		"a file written there": func(dir string) string { return "echo x > " + dir + "/a.txt" },
-		"a variable":           func(dir string) string { return "W=" + dir + "; cd $W" },
+		"a variable":           func(dir string) string { return "W=" + dir + "; sed -i s/a/b/ $W/a.txt" },
+		"after another cd":     func(string) string { return "(cd .. && make); (cd ../app-worktrees/mine && make)" },
+		"what a look found":    func(dir string) string { return "git log > " + dir + "/log.txt" },
+		"making it after cd":   func(dir string) string { return "cd " + filepath.Dir(dir) + " && git worktree add mine" },
 		"making it":            func(string) string { return "git worktree add -b mine ../app-worktrees/mine main" },
 	} {
 		t.Run("finds a worktree Claude worked in: "+name, func(t *testing.T) {
@@ -397,8 +410,19 @@ func TestUnsaved(t *testing.T) {
 		path := filepath.Join(filepath.Dir(s.dir), "cart")
 		s.git("worktree", "add", "--quiet", path, "-b", "cart")
 		(&repo{t, path, s.log}).git("commit", "--quiet", "--allow-empty", "-m", "x")
-		s.runs("git -C ../cart log")
+		s.runs("git -C ../cart add .")
 		s.told("1 new commit on cart\n")
+	})
+	t.Run("finds a worktree a command ran in, without its path", func(t *testing.T) {
+		s := newSession(t)
+		s.start()
+		mine := s.worktree("mine")
+		mine.write("a.txt", "x")
+		for _, command := range []string{"ls", "make"} {
+			s.silent("Stop")
+			s.runsIn(mine.dir, command)
+		}
+		s.told("on mine: a.txt\n")
 	})
 	t.Run("finds a worktree a subagent worked in", func(t *testing.T) {
 		s := newSession(t)
@@ -408,7 +432,7 @@ func TestUnsaved(t *testing.T) {
 		if err := os.MkdirAll(folder, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		(&session{s.repo, s.id, filepath.Join(folder, "agent-1.jsonl")}).runs("cd " + mine.dir)
+		(&session{s.repo, s.id, filepath.Join(folder, "agent-1.jsonl")}).runs("cd " + mine.dir + " && make")
 		mine.write("a.txt", "x")
 		s.told("on mine: a.txt\n")
 	})
@@ -439,12 +463,21 @@ func TestUnsaved(t *testing.T) {
 		s.write("a.txt", "x")
 		s.told("on main: a.txt\n")
 	})
+	t.Run("a worktree that Claude made and removed leaves its commits", func(t *testing.T) {
+		s := newSession(t)
+		s.start()
+		done := s.worktree("done")
+		done.git("commit", "--quiet", "--allow-empty", "-m", "x")
+		s.git("worktree", "remove", done.dir)
+		s.runs("git worktree add " + done.dir + " -b done && git -C " + done.dir + " commit -m x && git worktree remove " + done.dir)
+		s.told("1 new commit on done\n")
+	})
 	t.Run("a worktree that was deleted leaves its commits", func(t *testing.T) {
 		s := newSession(t)
 		s.start()
 		gone := s.worktree("gone")
 		gone.git("commit", "--quiet", "--allow-empty", "-m", "x")
-		s.runs("cd " + gone.dir)
+		s.runs("cd " + gone.dir + " && make")
 		if err := os.RemoveAll(gone.dir); err != nil {
 			t.Fatal(err)
 		}
