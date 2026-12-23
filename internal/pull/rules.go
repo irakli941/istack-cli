@@ -35,7 +35,14 @@ var (
 	finding       = regexp.MustCompile(`(?m)^(?:[-*+]|\d+[.)])[ \t]+.*`)
 	answered      = regexp.MustCompile(`(?i)^\S+[ \t]+(?:fixed|later|dismissed)` + reason)
 	noFindings    = regexp.MustCompile(`(?im)^(?:[-*+][ \t]+)?no findings[ \t]*(?:[.:;,(].*)?$`)
+	kindLine      = regexp.MustCompile(`(?m)^Kind:(.*)$`)
+	feature       = regexp.MustCompile(`(?i)^feat(ure)?\b`)
+	noTest        = regexp.MustCompile(`(?m)^No test` + reason)
+	tried         = regexp.MustCompile(`(?m)^(?:Tried|Not tried)` + reason)
 )
+
+// What a "Kind:" line says, in the words a failure explains.
+const kindMeans = `"Kind: feature" (people can do something new), "Kind: fix" (something worked wrong) or "Kind: other" (the rest). More than one can fit: "Kind: feature, fix"`
 
 // The files every project's own guards live in.
 var guardFiles = []string{config.Path, ".claude/settings.json", ".githooks"}
@@ -71,6 +78,9 @@ type change struct {
 	cfg  config.Config
 	base string // the newest commit of the base branch
 	text string // the body without its comments
+	// What the "Kind:" lines say, from level 3 on. strange is a line that says something else.
+	kinds   map[string]bool
+	strange string
 }
 
 // Rules holds the pull request to every rule of the project's level.
@@ -79,16 +89,19 @@ func Rules(ctx context.Context, root string, cfg config.Config, r Request) ([]Ve
 	if err != nil {
 		return nil, err
 	}
-	c := change{r, ctx, root, cfg, base, comment.ReplaceAllString(strings.ReplaceAll(r.Body, "\r\n", "\n"), "")}
-	rules := []struct {
+	text := comment.ReplaceAllString(strings.ReplaceAll(r.Body, "\r\n", "\n"), "")
+	c := change{Request: r, ctx: ctx, root: root, cfg: cfg, base: base, text: text}
+	type held struct {
 		name string
 		hold func() (bool, string, error)
-	}{{"screens", c.screens}}
-	if cfg.Level >= 2 {
-		rules = append(rules, []struct {
-			name string
-			hold func() (bool, string, error)
-		}{{"review", c.review}, {"fix", c.provenFix}, {"guards", c.guards}}...)
+	}
+	rules := []held{{"screens", c.screens}}
+	switch {
+	case cfg.Level >= 3:
+		c.readKinds()
+		rules = append(rules, held{"review", c.review}, held{"kind", c.kind}, held{"fix", c.provenFix}, held{"feature", c.triedFeature}, held{"guards", c.guards})
+	case cfg.Level == 2:
+		rules = append(rules, held{"review", c.review}, held{"fix", c.provenFix}, held{"guards", c.guards})
 	}
 	var verdicts []Verdict
 	for _, rule := range rules {
@@ -169,9 +182,75 @@ func (c change) review() (bool, string, error) {
 	return true, "every finding is answered in the PR body", nil
 }
 
+func (c *change) readKinds() {
+	c.kinds = map[string]bool{}
+	for _, line := range kindLine.FindAllStringSubmatch(c.text, -1) {
+		for word := range strings.SplitSeq(line[1], ",") {
+			switch word = strings.ToLower(strings.TrimSpace(word)); word {
+			case "feature", "fix", "other":
+				c.kinds[word] = true
+			default:
+				c.strange = strings.TrimSpace(line[0])
+			}
+		}
+	}
+}
+
+// kind: the pull request says what it is, so the rules for a fix and a feature don't hang on
+// how its title is worded.
+func (c change) kind() (bool, string, error) {
+	outside, err := c.changed(anyChange, ".", ":(exclude)docs")
+	switch {
+	case err != nil:
+		return false, "", err
+	case len(outside) == 0:
+		return true, "only docs/ changed", nil
+	case c.strange != "":
+		return false, fmt.Sprintf("%q is not a kind. Write %s", c.strange, kindMeans), nil
+	case len(c.kinds) == 0:
+		return false, "say what this is in the PR body: " + kindMeans, nil
+	}
+	return true, strings.Join(slices.Sorted(maps.Keys(c.kinds)), ", "), nil
+}
+
+// triedFeature: something new has a test, and someone used it in the running app.
+func (c change) triedFeature() (bool, string, error) {
+	if !c.kinds["feature"] && !feature.MatchString(c.Title) {
+		return true, "not a feature", nil
+	}
+	outside, err := c.changed(anyChange, ".", ":(exclude)docs")
+	switch {
+	case err != nil:
+		return false, "", err
+	case len(outside) == 0:
+		return true, "only docs/ changed", nil
+	}
+	tested := noTest.MatchString(c.text)
+	if !tested {
+		// Only a move with no edit counts as a rename, so it adds no test.
+		args := []string{"diff", "--name-only", "-z", "-M100%", "--diff-filter=ACMT", c.base + "...HEAD", "--"}
+		out, err := git.Output(c.ctx, c.root, append(args, c.cfg.Tests...)...)
+		if err != nil {
+			return false, "", err
+		}
+		tested = out != ""
+	}
+	var missing []string
+	if !tested {
+		missing = append(missing, `add a test, or write "No test: <why>" in the PR body`)
+	}
+	if !tried.MatchString(c.text) {
+		missing = append(missing, `use it in the running app, then write "Tried: <what you did, and what you saw>" or "Not tried: <why>" in the PR body`)
+	}
+	if len(missing) > 0 {
+		return false, strings.Join(missing, ". Also "), nil
+	}
+	return true, "tested and tried, or explained in the PR body", nil
+}
+
 // provenFix: the test of a bug fix fails without the fix.
 func (c change) provenFix() (bool, string, error) {
-	if !fix.MatchString(c.Title) {
+	if !fix.MatchString(c.Title) && !c.kinds["fix"] {
 		return true, "not a bug fix", nil
 	}
 	command, err := prove.Find(c.ctx, c.root, c.base)

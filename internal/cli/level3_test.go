@@ -274,3 +274,159 @@ func TestParts(t *testing.T) {
 		expect(t, code, out, cli.Error, "istack: parts takes no arguments")
 	})
 }
+
+const level3 = "istack: 3\ncheck lint: true\ncheck test: true\ntests: tests\n"
+
+func TestLevel3Rules(t *testing.T) {
+	const review = "## Review\nNo findings\n"
+	newProject := func(t *testing.T) *request {
+		t.Helper()
+		p := newRequest(t)
+		p.write("harness/checks", level3)
+		p.push("level 3")
+		p.set("body", review+"Guards changed: the new level\n")
+		return p
+	}
+	say := func(p *request, lines ...string) {
+		p.set("body", review+"Guards changed: the new level\n"+strings.Join(lines, "\n"))
+	}
+	pass := func(t *testing.T, p *request, pieces ...string) {
+		t.Helper()
+		code, out := p.istack("check", "--pr", "7")
+		expect(t, code, out, cli.OK, pieces...)
+	}
+	fail := func(t *testing.T, p *request, pieces ...string) {
+		t.Helper()
+		code, out := p.istack("check", "--pr", "7")
+		expect(t, code, out, cli.Failed, pieces...)
+	}
+	kinds := map[string]struct {
+		lines []string
+		want  string
+	}{
+		"other":                 {[]string{"Kind: other"}, "- pass kind: other"},
+		"two kinds":             {[]string{"Kind: other, fix", "No failing test: x"}, "- pass kind: fix, other"},
+		"capitals":              {[]string{"Kind: Other"}, "- pass kind: other"},
+		"no line":               {nil, `- FAIL kind: say what this is in the PR body: "Kind: feature" (people can do something new), "Kind: fix" (something worked wrong) or "Kind: other" (the rest).`},
+		"a line in a comment":   {[]string{"<!-- Kind: other -->"}, "- FAIL kind: say what this is"},
+		"a word of its own":     {[]string{"Kind: chore"}, `- FAIL kind: "Kind: chore" is not a kind.`},
+		"the hint pasted as is": {[]string{"Kind: <feature, fix or other>"}, "is not a kind"},
+		"an empty line":         {[]string{"Kind:"}, `"Kind:" is not a kind`},
+	}
+	for name, c := range kinds {
+		t.Run("kind: "+name, func(t *testing.T) {
+			p := newProject(t)
+			say(p, c.lines...)
+			if strings.HasPrefix(c.want, "- pass") {
+				pass(t, p, c.want)
+			} else {
+				fail(t, p, c.want)
+			}
+		})
+	}
+
+	// Which of the fix and feature rules hold, for each kind and title.
+	for _, kind := range []string{"feature", "fix", "other", "feature, fix"} {
+		for _, title := range []string{"New work", "fix: x", "Fixes x", "feat(cart): x", "Feature: x", "features page"} {
+			t.Run("kind "+kind+" titled "+title, func(t *testing.T) {
+				p := newProject(t)
+				p.set("title", title)
+				say(p, "Kind: "+kind)
+				isFix := strings.Contains(kind, "fix") || strings.HasPrefix(strings.ToLower(title), "fix")
+				isFeature := strings.Contains(kind, "feature") || title == "feat(cart): x" || title == "Feature: x"
+				want := []string{"- pass fix: not a bug fix", "- pass feature: not a feature"}
+				if isFix {
+					want[0] = "- FAIL fix: show that the test catches the bug"
+				}
+				if isFeature {
+					want[1] = "- FAIL feature: add a test"
+				}
+				code, out := p.istack("check", "--pr", "7")
+				wantCode := cli.OK
+				if isFix || isFeature {
+					wantCode = cli.Failed
+				}
+				expect(t, code, out, wantCode, want...)
+			})
+		}
+	}
+
+	t.Run("a feature names each thing that is missing", func(t *testing.T) {
+		p := newProject(t)
+		say(p, "Kind: feature", "Tried: <what you did>", "No test: <why>")
+		fail(t, p, `- FAIL feature: add a test, or write "No test: <why>" in the PR body. Also use it in the running app`)
+	})
+	for name, lines := range map[string][]string{
+		"tried": {"Tried: opened the page and saw the list", "No test: a colour"},
+		"not":   {"Not tried: no device here", "No test: a colour"},
+	} {
+		t.Run("a feature explained: "+name, func(t *testing.T) {
+			p := newProject(t)
+			say(p, append(lines, "Kind: feature")...)
+			pass(t, p, "- pass feature: tested and tried")
+		})
+	}
+	t.Run("a feature with a test still has to be tried", func(t *testing.T) {
+		p := newProject(t)
+		p.write("tests/new.txt", "a new test\n")
+		p.push("a test")
+		say(p, "Kind: feature")
+		fail(t, p, "- FAIL feature: use it in the running app")
+		say(p, "Kind: feature", "Tried: used it")
+		pass(t, p, "- pass feature")
+	})
+	t.Run("a changed test counts", func(t *testing.T) {
+		p := newProject(t)
+		p.write("tests/old.txt", "a better test\n")
+		p.push("a test")
+		say(p, "Kind: feature", "Tried: used it")
+		pass(t, p, "- pass feature")
+	})
+	for name, change := range map[string]func(p *request){
+		"a deleted test": func(p *request) { p.remove("tests/old.txt") },
+		"a moved test":   func(p *request) { p.git("mv", "tests/old.txt", "tests/moved.txt") },
+	} {
+		t.Run("a feature is not tested by "+name, func(t *testing.T) {
+			p := newProject(t)
+			change(p)
+			p.push("x")
+			say(p, "Kind: feature", "Tried: used it")
+			fail(t, p, "- FAIL feature: add a test")
+		})
+	}
+	t.Run("a change to docs/ alone needs no kind, test or try", func(t *testing.T) {
+		p := newRequest(t)
+		p.git("checkout", "--quiet", "main")
+		p.write("harness/checks", level3)
+		p.commit("level 3")
+		p.git("push", "--quiet", "origin", "main")
+		p.git("checkout", "--quiet", "work")
+		p.git("merge", "--quiet", "main")
+		p.write("src/code.txt", "bug\n") // as on main, so only docs/ differs
+		p.write("docs/hot.md", p.read("docs/hot.md")+"more\n")
+		p.push("docs")
+		p.set("title", "feat: a page")
+		p.set("body", "")
+		pass(t, p, "- pass kind: only docs/ changed", "- pass feature: only docs/ changed")
+	})
+	t.Run("merge holds the pull request to them", func(t *testing.T) {
+		p := newProject(t)
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "Not merged:", "- kind: say what this is")
+		say(p, "Kind: other")
+		code, out = p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Merged PR 7 into main")
+	})
+	t.Run("level 2 asks for none of it", func(t *testing.T) {
+		p := newRequest(t)
+		p.set("title", "feat: a button")
+		p.set("body", ready+"Kind: fix\n")
+		code, out := p.istack("check", "--pr", "7")
+		expect(t, code, out, cli.OK, "- pass fix: not a bug fix")
+		for _, unwanted := range []string{" kind:", " feature:"} {
+			if strings.Contains(out, unwanted) {
+				t.Errorf("level 2 holds %q:\n%s", unwanted, out)
+			}
+		}
+	})
+}
