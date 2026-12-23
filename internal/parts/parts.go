@@ -87,22 +87,26 @@ func Show(ctx context.Context, root string, cfg config.Config, log events.Log, o
 	if err != nil {
 		return err
 	}
-	var since time.Time
+	// istack's own are set aside first, so none of them is listed as a skill.
+	own := []string{Check, Merge, Prove, Formatter}
+	var since, firstSkill time.Time
 	uses := map[string]tally{}
 	for _, u := range recorded {
 		if since.IsZero() || u.Time.Before(since) {
 			since = u.Time
 		}
-		if u.Project == project {
-			uses[u.Part] = uses[u.Part].plus(tally{u.Time, 1})
+		if u.Project != project {
+			continue
+		}
+		uses[u.Part] = uses[u.Part].plus(tally{u.Time, 1})
+		if !slices.Contains(own, u.Part) && (firstSkill.IsZero() || u.Time.Before(firstSkill)) {
+			firstSkill = u.Time
 		}
 	}
 
 	columns := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	t := table{columns, uses}
 	fmt.Fprintln(columns, "PART\tSTATE\tLAST USED\tTIMES")
-	// istack's own are set aside first, so none of them is listed as a skill.
-	own := []string{Check, Merge, Prove, Formatter}
 	ownUses := make([]tally, len(own))
 	for i, part := range own {
 		ownUses[i] = t.take(part)
@@ -131,6 +135,14 @@ func Show(ctx context.Context, root string, cfg config.Config, log events.Log, o
 		return nil
 	}
 	fmt.Fprintf(out, "\nCounted on this machine since %s.\n", since.Local().Format(date))
+	// A project gets the hooks later than the program, often in the middle of a session, so a
+	// skill can have run and still say "never".
+	if firstSkill.IsZero() {
+		fmt.Fprintln(out, "No skill is counted in this project yet. Any used before its hooks were there are not in the table.")
+	} else {
+		fmt.Fprintf(out, "The first skill counted in this project ran on %s. Any before that are not in the table.\n", firstSkill.Local().Format(date+" at 15:04"))
+	}
+	fmt.Fprintln(out, "A skill counts when Claude calls it or you type it, not when Claude opens its file or runs its script.")
 	return nil
 }
 
