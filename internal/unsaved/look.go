@@ -1,16 +1,10 @@
 package unsaved
 
 import (
-	"bufio"
-	"bytes"
-	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -24,9 +18,8 @@ type checkout struct {
 	commit string
 }
 
-func (c checkout) on() string { return cmp.Or(c.branch, "no branch") }
-
-// checkouts lists every checkout of the repository of dir that is there.
+// checkouts lists every checkout of the repository of dir. The folder of one can be gone, while
+// its branch still has commits.
 func checkouts(ctx context.Context, dir string) ([]checkout, error) {
 	listed, err := git.Output(ctx, dir, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
@@ -41,43 +34,57 @@ func checkouts(ctx context.Context, dir string) ([]checkout, error) {
 		}
 		switch last := &all[len(all)-1]; key {
 		case "HEAD":
-			last.commit = value
+			// Only zeros before the first commit.
+			last.commit = strings.TrimLeft(value, "0")
+			if last.commit != "" {
+				last.commit = value
+			}
 		case "branch":
 			last.branch = strings.TrimPrefix(value, "refs/heads/")
+		case "bare": // It has no files.
+			last.path = ""
 		}
 	}
-	return slices.DeleteFunc(all, func(c checkout) bool {
-		_, err := os.Stat(c.path)
-		return c.commit == "" || err != nil // A bare repository, or a worktree someone deleted.
-	}), nil
+	return slices.DeleteFunc(all, func(c checkout) bool { return c.path == "" }), nil
+}
+
+// own picks the session's own checkouts: the ones it was started in, is in, or worked in.
+// Another session may be at work in the others right now.
+func (m memory) own(ctx context.Context, all []checkout, folders ...string) []checkout {
+	mine := slices.Clone(m.Checkouts)
+	for _, folder := range folders {
+		if root, err := git.Toplevel(ctx, folder); err == nil {
+			mine = append(mine, root)
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(all), func(c checkout) bool { return !slices.Contains(mine, c.path) })
 }
 
 // halfway reports whether git waits in the checkout for a merge or a rebase to be finished. What
 // is there can't be committed as it is.
-func (c checkout) halfway(ctx context.Context) (bool, error) {
+func (c checkout) halfway(ctx context.Context) bool {
 	folder, err := git.Output(ctx, c.path, "rev-parse", "--absolute-git-dir")
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc([]string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"}, func(name string) bool {
+	return err == nil && slices.ContainsFunc([]string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"}, func(name string) bool {
 		_, err := os.Stat(filepath.Join(folder, name))
 		return err == nil
-	}), nil
+	})
 }
 
 type file struct {
+	root  string // its checkout
+	name  string // from there
 	path  string
-	name  string // from the root of its checkout
 	state string // changes when the file does
 }
 
-// uncommitted lists the files of the checkout that differ from its last commit.
-func (c checkout) uncommitted(ctx context.Context) ([]file, error) {
+// uncommitted lists the files of the checkout that differ from its last commit. One that git
+// can't read has none, so it doesn't hide what is in the others.
+func (c checkout) uncommitted(ctx context.Context) []file {
 	// Without the lock git takes to refresh its index, which could make a git command of someone
 	// else in this checkout fail.
 	listed, err := git.Output(ctx, c.path, "--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=dirty")
 	if err != nil {
-		return nil, err
+		return nil
 	}
 	var files []file
 	for _, line := range git.Paths(listed) {
@@ -86,158 +93,127 @@ func (c checkout) uncommitted(ctx context.Context) ([]file, error) {
 		if strings.HasSuffix(name, "/") {
 			continue
 		}
-		f := file{path: filepath.Join(c.path, name), name: name, state: "deleted"}
+		f := file{root: c.path, name: name, path: filepath.Join(c.path, name), state: "deleted"}
 		if info, err := os.Lstat(f.path); err == nil {
 			f.state = fmt.Sprintf("%d %d", info.Size(), info.ModTime().UnixNano())
 		}
 		files = append(files, f)
 	}
-	return files, nil
+	return files
 }
 
-// ref is a branch, or the commit of a checkout that is on none.
-type ref struct{ name, commit string }
-
-// found is the unsaved work in some checkouts.
-type found struct {
-	own     []checkout
-	files   map[string][]file // by checkout
-	refs    []ref
-	commits []string
-}
-
-func (f found) states() map[string]string {
+func states(ctx context.Context, all []checkout) map[string]string {
 	states := map[string]string{}
-	for _, files := range f.files {
-		for _, file := range files {
-			states[file.path] = file.state
+	for _, c := range all {
+		for _, f := range c.uncommitted(ctx) {
+			states[f.path] = f.state
 		}
-	}
-	for _, commit := range f.commits {
-		states[commit] = ""
 	}
 	return states
 }
 
-// look finds what is unsaved in the session's own checkouts, and on every branch that isn't
-// checked out by someone else.
-func look(ctx context.Context, dir string, own, others []checkout) (found, error) {
-	f := found{own: own, files: map[string][]file{}}
+// newFiles lists the files to tell Claude about.
+func (m memory) newFiles(ctx context.Context, own []checkout) []file {
+	var fresh []file
+	unsaved := map[string]bool{}
 	for _, c := range own {
-		halfway, err := c.halfway(ctx)
-		if err != nil {
-			return f, err
-		}
-		if halfway {
-			continue
-		}
-		if f.files[c.path], err = c.uncommitted(ctx); err != nil {
-			return f, err
-		}
-		// A repository without a commit has only zeros here.
-		if c.branch == "" && strings.Trim(c.commit, "0") != "" {
-			f.refs = append(f.refs, ref{"no branch, in " + c.path, c.commit})
+		halfway := c.halfway(ctx)
+		for _, f := range c.uncommitted(ctx) {
+			unsaved[f.path] = true
+			if before, was := m.Before[f.path]; !halfway && !m.Told[f.path] && (!was || before != f.state) {
+				fresh = append(fresh, f)
+			}
 		}
 	}
+	// A file that was saved can be told again when it changes again.
+	for path := range m.Told {
+		if !unsaved[path] {
+			delete(m.Told, path)
+		}
+	}
+	return fresh
+}
+
+// ref is a branch, or the commit of a checkout that is on none.
+type ref struct {
+	name   string
+	commit string
+	fresh  int // how many of its commits Claude should hear of
+}
+
+func branches(ctx context.Context, dir string) ([]ref, error) {
 	listed, err := git.Output(ctx, dir, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads")
 	if err != nil {
-		return f, err
+		return nil, err
 	}
+	var refs []ref
 	for line := range strings.Lines(listed) {
 		commit, name, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if !slices.ContainsFunc(others, func(c checkout) bool { return c.branch == name }) {
-			f.refs = append(f.refs, ref{name, commit})
-		}
+		refs = append(refs, ref{name: name, commit: commit})
 	}
-	var heads []string
-	for _, r := range f.refs {
-		heads = append(heads, r.commit)
-	}
-	if len(heads) > 0 {
-		f.commits, err = unpushed(ctx, dir, heads...)
-	}
-	return f, err
+	return refs, nil
 }
 
-// unpushed lists the commits that no branch of a remote had at the last fetch or push.
-func unpushed(ctx context.Context, dir string, heads ...string) ([]string, error) {
-	listed, err := git.Output(ctx, dir, append(append([]string{"rev-list"}, heads...), "--not", "--remotes")...)
-	return strings.Fields(listed), err
-}
-
-// follow finds the checkouts Claude worked in, from the paths in the commands and edits that came
-// into the transcripts since the last time: a hook hears only where the session was started. The
-// form of a transcript can change with Claude Code. Then only the other checkouts are missed.
-func (m *memory) follow(hook Hook, all []checkout) {
-	// Longest first, so that a worktree inside the project isn't taken for the project.
-	all = slices.SortedFunc(slices.Values(all), func(a, b checkout) int { return len(b.path) - len(a.path) })
-	tails := make([][]byte, len(all))
-	mentions := make([]*regexp.Regexp, len(all))
-	for i, c := range all {
-		// The last two folders find it behind "../" and "~/" too.
-		tail := filepath.Join(filepath.Base(filepath.Dir(c.path)), filepath.Base(c.path))
-		tails[i] = []byte(tail)
-		mentions[i] = regexp.MustCompile("[^\\s\"'`=]*" + regexp.QuoteMeta(tail) + `(?:$|[^\w.-])`)
-	}
-	agents, _ := filepath.Glob(filepath.Join(strings.TrimSuffix(hook.Transcript, ".jsonl"), "subagents", "*.jsonl"))
-	for _, transcript := range append(agents, hook.Transcript) {
-		m.Read[transcript] = eachLine(transcript, m.Read[transcript], func(line []byte) {
-			if !slices.ContainsFunc(tails, func(tail []byte) bool { return bytes.Contains(line, tail) }) {
-				return
-			}
-			for _, input := range toolInputs(line) {
-				for i, mention := range mentions {
-					left := mention.ReplaceAll(input, nil)
-					if len(left) < len(input) && !slices.Contains(m.Checkouts, all[i].path) {
-						m.Checkouts = append(m.Checkouts, all[i].path)
-					}
-					input = left
-				}
-			}
-		})
-	}
-}
-
-// toolInputs returns what Claude gave its tools in one line of a transcript.
-func toolInputs(line []byte) [][]byte {
-	var entry struct {
-		Message struct {
-			Content json.RawMessage `json:"content"` // a list, or the text of a message
-		} `json:"message"`
-	}
-	var parts []struct {
-		Input json.RawMessage `json:"input"`
-	}
-	if json.Unmarshal(line, &entry) != nil || json.Unmarshal(entry.Message.Content, &parts) != nil {
-		return nil
-	}
-	var inputs [][]byte
-	for _, part := range parts {
-		if part.Input != nil { // Only a call to a tool has it.
-			inputs = append(inputs, part.Input)
-		}
-	}
-	return inputs
-}
-
-// eachLine calls do with each whole line of a file after offset, and returns where the next one
-// starts. A transcript can grow past 200 MB, so only what is new is read.
-func eachLine(path string, offset int64, do func(line []byte)) int64 {
-	file, err := os.Open(path)
+// tips returns the newest commit of every branch and checkout. What leads to them was there
+// before the session.
+func tips(ctx context.Context, dir string, all []checkout) ([]string, error) {
+	refs, err := branches(ctx, dir)
 	if err != nil {
-		return offset
+		return nil, err
 	}
-	defer file.Close()
-	if _, err := file.Seek(offset, io.SeekStart); err != nil {
-		return offset
+	var commits []string
+	for _, r := range refs {
+		commits = append(commits, r.commit)
 	}
-	lines := bufio.NewReaderSize(file, 1<<20)
-	for {
-		line, err := lines.ReadBytes('\n')
-		if err != nil { // The last line is still being written.
-			return offset
+	for _, c := range all {
+		if c.commit != "" {
+			commits = append(commits, c.commit)
 		}
-		offset += int64(len(line))
-		do(line)
 	}
+	slices.Sort(commits)
+	return slices.Compact(commits), nil
+}
+
+// newCommits lists the branches with commits to tell Claude about: commits that no branch of a
+// remote had at the last fetch or push. It looks only at branches that were made or moved in the
+// session's own checkouts, which git writes down for each of them apart. A branch that another
+// session works on isn't there, also when no checkout is on it at the moment.
+func (m *memory) newCommits(ctx context.Context, dir string, own []checkout) ([]ref, error) {
+	refs, err := branches(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	been := map[string]bool{}
+	for _, c := range own {
+		been[c.commit] = true
+		moves, _ := git.Output(ctx, c.path, "log", "--walk-reflogs", "--format=%H", "HEAD") // None before the first commit.
+		for commit := range strings.FieldsSeq(moves) {
+			been[commit] = true
+		}
+		if c.branch == "" && !c.halfway(ctx) {
+			refs = append(refs, ref{name: "no branch, in " + c.path, commit: c.commit})
+		}
+	}
+	var fresh []ref
+	for _, r := range refs {
+		if !been[r.commit] || slices.Contains(m.Seen, r.commit) {
+			continue
+		}
+		// A commit seen long ago can be gone by now.
+		args := append([]string{"rev-list", "--count", "--ignore-missing", r.commit, "--not", "--remotes"}, m.Seen...)
+		count, err := git.Output(ctx, dir, args...)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := fmt.Sscan(count, &r.fresh); err != nil {
+			return nil, err
+		}
+		if r.fresh > 0 {
+			fresh = append(fresh, r)
+		} else {
+			// Pushed. It stays so when GitHub deletes the branch after a merge.
+			m.Seen = append(m.Seen, r.commit)
+		}
+	}
+	return fresh, nil
 }

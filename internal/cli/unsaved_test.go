@@ -90,6 +90,12 @@ func (s *session) runs(command string) {
 	s.record("assistant", map[string]any{"type": "tool_use", "name": "Bash", "input": map[string]string{"command": command}})
 }
 
+// uses adds a file tool Claude used to the transcript.
+func (s *session) uses(tool, file string) {
+	s.t.Helper()
+	s.record("assistant", map[string]any{"type": "tool_use", "name": tool, "input": map[string]string{"file_path": file}})
+}
+
 func (s *session) record(kind string, content any) {
 	s.t.Helper()
 	line, err := json.Marshal(map[string]any{"type": kind, "message": map[string]any{"content": []any{content}}})
@@ -126,7 +132,7 @@ func TestUnsaved(t *testing.T) {
 		s.write("CLAUDE.md", "changed")
 		s.remove("docs/hot.md")
 		s.told("- Not committed in "+s.dir+", on work: CLAUDE.md, docs/hot.md, new.txt\n", "- Not pushed: 1 new commit on work\n")
-		if got := s.uses(); len(got) != 1 || got[0] != s.dir+" save reminder" {
+		if got := s.repo.uses(); len(got) != 1 || got[0] != s.dir+" save reminder" {
 			t.Errorf("uses %q", got)
 		}
 	})
@@ -170,6 +176,16 @@ func TestUnsaved(t *testing.T) {
 		s.silent("Stop", `"stop_hook_active":true`)
 		s.write("a.txt", "3")
 		s.told("on work: a.txt\n")
+	})
+	t.Run("tells once about a commit, and then only about newer ones", func(t *testing.T) {
+		s := newSession(t)
+		s.start()
+		s.git("switch", "--quiet", "-c", "work")
+		s.git("commit", "--quiet", "--allow-empty", "-m", "1")
+		s.told("1 new commit on work\n")
+		s.silent("Stop")
+		s.git("commit", "--quiet", "--allow-empty", "-m", "2")
+		s.told("1 new commit on work\n")
 	})
 	t.Run("never holds Claude back twice in a row, and tells the rest the next time", func(t *testing.T) {
 		s := newSession(t)
@@ -232,9 +248,40 @@ func TestUnsaved(t *testing.T) {
 		s := newSession(t)
 		s.start()
 		s.write("a.txt", "x")
-		if s.hook("Stop", `"background_tasks":[{"type":"shell","command":"npm run dev"}]`) == "" {
+		if s.hook("Stop", `"background_tasks":[{"type":"shell","command":"cd ~/my-istack merge; npm run dev"}]`) == "" {
 			t.Error("silent")
 		}
+	})
+	t.Run("starts over when what it knew is broken", func(t *testing.T) {
+		s := newSession(t)
+		s.start()
+		s.write(".git/istack/sessions/session-1.json", "{")
+		s.silent("Stop")
+		s.write("a.txt", "x")
+		s.told("a.txt")
+	})
+	t.Run("waits while a rebase has conflicts to settle", func(t *testing.T) {
+		s := newSession(t)
+		s.start()
+		s.git("switch", "--quiet", "-c", "work")
+		s.git("commit", "--quiet", "--allow-empty", "-m", "first")
+		s.write("CLAUDE.md", "mine")
+		s.commit("mine")
+		s.told("2 new commits on work\n")
+		s.git("switch", "--quiet", "main")
+		s.write("CLAUDE.md", "theirs")
+		s.commit("theirs")
+		s.git("push", "--quiet", "origin", "main")
+		rebase := exec.Command("git", "rebase", "--no-ff", "main", "work")
+		rebase.Dir = s.dir
+		if err := rebase.Run(); err == nil {
+			t.Fatal("no conflict")
+		}
+		s.silent("Stop")
+		s.git("checkout", "--quiet", "--theirs", "CLAUDE.md")
+		s.git("add", "CLAUDE.md")
+		s.git("-c", "core.editor=true", "rebase", "--continue")
+		s.told("2 new commits on work\n")
 	})
 	t.Run("waits while a merge has conflicts to settle", func(t *testing.T) {
 		s := newSession(t)
@@ -247,15 +294,26 @@ func TestUnsaved(t *testing.T) {
 		s.commit("theirs")
 		s.git("push", "--quiet", "origin", "theirs")
 		s.start()
+		s.write("told.txt", "x")
+		s.told("told.txt")
 		merge := exec.Command("git", "merge", "work")
 		merge.Dir = s.dir
 		if err := merge.Run(); err == nil {
 			t.Fatal("no conflict")
 		}
+		s.write("later.txt", "x")
 		s.silent("Stop")
+		// A session that starts now doesn't take these files for its own.
+		second := &session{s.repo, "session-2", s.transcript}
+		second.start()
 		s.write("CLAUDE.md", "both")
-		s.commit("settled")
-		s.told("1 new commit on theirs")
+		s.git("commit", "--quiet", "-m", "settled", "CLAUDE.md", "-i")
+		if text := s.told("on theirs: later.txt\n", "1 new commit on theirs"); strings.Contains(text, "told.txt") {
+			t.Error(text)
+		}
+		if text := second.told("1 new commit on theirs"); strings.Contains(text, ".txt") {
+			t.Error(text)
+		}
 	})
 
 	t.Run("leaves a worktree alone that someone else works in", func(t *testing.T) {
@@ -265,21 +323,55 @@ func TestUnsaved(t *testing.T) {
 		other.write("half.txt", "x")
 		other.commit("half")
 		other.write("quarter.txt", "x")
-		s.record("user", map[string]any{"type": "tool_result", "content": other.dir})
-		s.runs("ls " + other.dir + "-2")
+		s.record("user", map[string]any{"type": "tool_result", "content": "cd " + other.dir})
+		s.uses("Read", other.dir+"/half.txt")
+		s.runs("cat " + other.dir + "/half.txt; cd " + other.dir + "-2")
 		s.silent("Stop")
 	})
+	t.Run("leaves the commits of another session alone, wherever it goes next", func(t *testing.T) {
+		s := newSession(t)
+		s.start()
+		other := s.worktree("first")
+		other.git("commit", "--quiet", "--allow-empty", "-m", "1")
+		other.git("switch", "--quiet", "-c", "second")
+		s.silent("Stop")
+		other.git("commit", "--quiet", "--allow-empty", "-m", "2")
+		s.git("worktree", "remove", other.dir)
+		s.silent("Stop")
+	})
+	t.Run("doesn't bring back branches that were pushed and then deleted on GitHub", func(t *testing.T) {
+		s := newSession(t)
+		push := func(branch string) {
+			s.git("switch", "--quiet", "-c", branch, "main")
+			s.git("commit", "--quiet", "--allow-empty", "-m", branch)
+			s.git("push", "--quiet", "origin", branch)
+		}
+		push("before")
+		s.start()
+		push("during")
+		s.silent("Stop")
+		s.git("update-ref", "-d", "refs/remotes/origin/before")
+		s.git("update-ref", "-d", "refs/remotes/origin/during")
+		s.silent("Stop")
+		s.git("commit", "--quiet", "--allow-empty", "-m", "new")
+		s.told("1 new commit on during\n")
+	})
 	for name, path := range map[string]func(dir string) string{
-		"its full path":       func(dir string) string { return dir + "/x.txt" },
-		"a path from beside":  func(string) string { return "../app-worktrees/mine && git status" },
-		"a path in quotes":    func(dir string) string { return `"` + dir + `"` },
-		"the end of the line": func(dir string) string { return dir },
+		"cd":                   func(dir string) string { return "cd " + dir + " && git status" },
+		"cd to a folder in it": func(dir string) string { return "cd " + dir + "/sub" },
+		"cd from beside":       func(string) string { return "ls; cd ../app-worktrees/mine" },
+		"two steps":            func(string) string { return "cd ../app-worktrees\ncd mine" },
+		"quotes":               func(dir string) string { return `cd "` + dir + `"` },
+		"git -C":               func(dir string) string { return "git -C " + dir + " status" },
+		"a file written there": func(dir string) string { return "echo x > " + dir + "/a.txt" },
+		"a variable":           func(dir string) string { return "W=" + dir + "; cd $W" },
+		"making it":            func(string) string { return "git worktree add -b mine ../app-worktrees/mine main" },
 	} {
-		t.Run("finds a worktree Claude worked in by "+name, func(t *testing.T) {
+		t.Run("finds a worktree Claude worked in: "+name, func(t *testing.T) {
 			s := newSession(t)
 			s.start()
 			mine := s.worktree("mine")
-			s.runs("cd " + path(mine.dir))
+			s.runs(path(mine.dir))
 			mine.write("a.txt", "x")
 			mine.commit("a")
 			mine.write("b.txt", "x")
@@ -288,6 +380,26 @@ func TestUnsaved(t *testing.T) {
 			s.told("on mine: c.txt\n")
 		})
 	}
+	t.Run("finds a worktree Claude edited a file in, right beside the project", func(t *testing.T) {
+		s := newSession(t)
+		s.start()
+		path := filepath.Join(filepath.Dir(s.dir), "cart")
+		s.git("worktree", "add", "--quiet", path, "-b", "cart")
+		cart := &repo{t, path, s.log}
+		cart.write("a.txt", "x")
+		s.silent("Stop")
+		s.uses("Edit", path+"/a.txt")
+		s.told("on cart: a.txt\n")
+	})
+	t.Run("finds a worktree right beside the project by a short path", func(t *testing.T) {
+		s := newSession(t)
+		s.start()
+		path := filepath.Join(filepath.Dir(s.dir), "cart")
+		s.git("worktree", "add", "--quiet", path, "-b", "cart")
+		(&repo{t, path, s.log}).git("commit", "--quiet", "--allow-empty", "-m", "x")
+		s.runs("git -C ../cart log")
+		s.told("1 new commit on cart\n")
+	})
 	t.Run("finds a worktree a subagent worked in", func(t *testing.T) {
 		s := newSession(t)
 		s.start()
@@ -319,16 +431,25 @@ func TestUnsaved(t *testing.T) {
 		s.git("worktree", "add", "--quiet", filepath.Join(s.dir, ".claude", "worktrees", "other"), "-b", "other")
 		s.silent("Stop")
 	})
-	t.Run("a worktree that was deleted breaks nothing", func(t *testing.T) {
+	t.Run("a worktree that git can't read hides nothing", func(t *testing.T) {
+		s := newSession(t)
+		broken := s.worktree("broken")
+		broken.write(".git", "gitdir: /nowhere\n")
+		s.start()
+		s.write("a.txt", "x")
+		s.told("on main: a.txt\n")
+	})
+	t.Run("a worktree that was deleted leaves its commits", func(t *testing.T) {
 		s := newSession(t)
 		s.start()
 		gone := s.worktree("gone")
+		gone.git("commit", "--quiet", "--allow-empty", "-m", "x")
 		s.runs("cd " + gone.dir)
 		if err := os.RemoveAll(gone.dir); err != nil {
 			t.Fatal(err)
 		}
 		s.write("a.txt", "x")
-		s.told("on main: a.txt\n")
+		s.told("on main: a.txt\n", "1 new commit on gone\n")
 	})
 
 	t.Run("is silent in a project without a remote", func(t *testing.T) {

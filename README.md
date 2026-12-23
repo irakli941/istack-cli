@@ -148,7 +148,7 @@ Some work of this session is only on this machine, and is lost if the machine br
 
 Claude is told once about each file and commit. A file that was saved and then changed again counts as new. Claude is never held back twice in a row.
 
-It covers the folder the session was started in, every branch that no other worktree has checked out, and the worktrees Claude worked in. It finds those in the commands and edits of the session's transcript. A worktree that only another session uses is left alone.
+It covers the folder the session was started in and the worktrees Claude worked in, with the branches that were checked out there. It finds those worktrees in the session's transcript: a command that went there or wrote there, or a file that was edited there. Looking at a worktree doesn't count, so the work of another session is left alone.
 
 It stays silent:
 
@@ -157,7 +157,7 @@ It stays silent:
 - in a checkout that is halfway through a merge or a rebase
 - in a project without a remote
 
-"Pushed" means that a branch of a remote had the commit at the last fetch or push. Files in `.gitignore` and stashes are not looked at.
+"Pushed" means that a branch of a remote had the commit at the last fetch or push. In a clone made with `--single-branch`, git doesn't write down that another branch was pushed, so Claude hears of its commits once although they are safe. Files in `.gitignore` and stashes are not looked at.
 
 Both hooks are written `istack unsaved || true`, because an older `istack` exits with 2 there, and that would keep Claude from stopping. What a session knew is kept in `.git/istack/sessions` and deleted after 30 days. `istack parts` shows whether the hooks are there and how many times Claude was reminded.
 

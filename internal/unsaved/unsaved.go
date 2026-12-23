@@ -4,16 +4,13 @@
 package unsaved
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -36,11 +33,13 @@ type Hook struct {
 
 // memory is what istack keeps of one session between two hooks.
 type memory struct {
-	// What was unsaved before the session did anything: the state of each file by path, and each
-	// commit with an empty state.
+	// The files that were not committed before the session did anything, and the state of each.
 	Before map[string]string `json:"before"`
-	// What Claude was told about and hasn't saved since.
+	// The files Claude was told about and hasn't saved since.
 	Told map[string]bool `json:"told"`
+	// Commits there is nothing to say about, nor about any before them: from before the session,
+	// pushed, or told.
+	Seen []string `json:"seen"`
 	// The checkouts Claude worked in, and how far each transcript is read to find them.
 	Checkouts []string         `json:"checkouts"`
 	Read      map[string]int64 `json:"read"`
@@ -70,77 +69,77 @@ func Remind(ctx context.Context, project string, hook Hook) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(folder, hook.Session+".json")
-	known, err := load(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	known, there := load(path)
+	if !there {
 		// The session starts here, or its hooks arrived in the middle of it. What is unsaved now
 		// is not its own, as far as anyone can tell.
 		clean(folder)
-		now, err := look(ctx, project, all, nil)
-		if err != nil {
+		known.Before = states(ctx, all)
+		if known.Seen, err = tips(ctx, project, all); err != nil {
 			return "", err
 		}
-		return "", memory{Before: now.states()}.save(path)
+		return "", known.save(ctx, path)
 	}
 	// A session that is resumed goes on from what it knew.
-	if err != nil || hook.Event == "SessionStart" || hook.Mode == "plan" || hook.busy() {
-		return "", err
+	if hook.Event == "SessionStart" || hook.Mode == "plan" || hook.busy() {
+		return "", nil
 	}
 
-	known.follow(hook, all)
-	own, others := known.split(ctx, all, project, hook.Folder)
-	now, err := look(ctx, project, own, others)
+	known.follow(ctx, hook, all)
+	own := known.own(ctx, all, project, hook.Folder)
+	files := known.newFiles(ctx, own)
+	commits, err := known.newCommits(ctx, project, own)
 	if err != nil {
 		return "", err
-	}
-	states := now.states()
-	// What was saved since can be told again when it changes again.
-	maps.DeleteFunc(known.Told, func(key string, _ bool) bool { _, still := states[key]; return !still })
-	fresh := map[string]bool{}
-	for key, state := range states {
-		if before, was := known.Before[key]; !known.Told[key] && (!was || before != state) {
-			fresh[key] = true
-		}
 	}
 	// One reminder at a time: Claude has just had one.
-	if hook.Continuing || len(fresh) == 0 {
-		return "", known.save(path)
+	if hook.Continuing || len(files)+len(commits) == 0 {
+		return "", known.save(ctx, path)
 	}
-	text, err := now.message(ctx, project, fresh)
-	if err != nil {
-		return "", err
+	for _, f := range files {
+		known.Told[f.path] = true
 	}
-	maps.Copy(known.Told, fresh)
-	return text, known.save(path)
+	for _, r := range commits {
+		known.Seen = append(known.Seen, r.commit)
+	}
+	return message(own, files, commits), known.save(ctx, path)
 }
+
+var ownPush = regexp.MustCompile(`(?:^|[\s;&|(/])istack (?:merge|prove)\b`)
 
 // busy reports whether Claude only waits for something it started and goes on afterwards. A shell
 // command alone doesn't tell, because a dev server runs until the session ends. But "istack merge"
 // pushes by itself, and "istack prove" puts files aside for a moment.
 func (h Hook) busy() bool {
 	for _, task := range h.Tasks {
-		if task.Type != "shell" && task.Type != "monitor" || strings.Contains(task.Command, "istack ") {
+		if task.Type != "shell" && task.Type != "monitor" || ownPush.MatchString(task.Command) {
 			return true
 		}
 	}
 	return false
 }
 
-func load(path string) (memory, error) {
-	var m memory
+// load reads what is known of a session. It reports false when there is nothing to read.
+func load(path string) (m memory, there bool) {
 	data, err := os.ReadFile(path)
-	if err == nil {
-		err = json.Unmarshal(data, &m)
+	if err != nil || json.Unmarshal(data, &m) != nil {
+		m = memory{}
 	}
+	there = m.Before != nil
 	if m.Told == nil {
 		m.Told = map[string]bool{}
 	}
 	if m.Read == nil {
 		m.Read = map[string]int64{}
 	}
-	return m, err
+	return m, there
 }
 
-func (m memory) save(path string) error {
+func (m memory) save(ctx context.Context, path string) error {
+	// git may have answered only half of the questions.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	data, err := json.Marshal(m)
 	if err != nil {
 		return err
@@ -162,57 +161,32 @@ func clean(folder string) {
 	}
 }
 
-// split tells the session's own checkouts from those of others, who may be at work in them right
-// now: its own are the ones it was started in, is in, or worked in.
-func (m memory) split(ctx context.Context, all []checkout, folders ...string) (own, others []checkout) {
-	mine := slices.Clone(m.Checkouts)
-	for _, folder := range folders {
-		if root, err := git.Toplevel(ctx, folder); err == nil {
-			mine = append(mine, root)
-		}
-	}
-	for _, c := range all {
-		if slices.Contains(mine, c.path) {
-			own = append(own, c)
-		} else {
-			others = append(others, c)
-		}
-	}
-	return own, others
-}
-
 // message says what is unsaved and how to save it.
-func (f found) message(ctx context.Context, dir string, fresh map[string]bool) (string, error) {
+func message(own []checkout, files []file, commits []ref) string {
 	var b strings.Builder
 	b.WriteString("Some work of this session is only on this machine, and is lost if the machine breaks:\n")
-	for _, c := range f.own {
+	for _, c := range own {
 		var names []string
-		for _, file := range f.files[c.path] {
-			if fresh[file.path] {
-				names = append(names, file.name)
+		for _, f := range files {
+			if f.root == c.path {
+				names = append(names, f.name)
 			}
 		}
 		if len(names) > 0 {
-			fmt.Fprintf(&b, "- Not committed in %s, on %s: %s\n", c.path, c.on(), some(names))
+			fmt.Fprintf(&b, "- Not committed in %s, on %s: %s\n", c.path, cmp.Or(c.branch, "no branch"), some(names))
 		}
 	}
-	for _, ref := range f.refs {
-		commits, err := unpushed(ctx, dir, ref.commit)
-		if err != nil {
-			return "", err
-		}
-		if n := len(slices.DeleteFunc(commits, func(c string) bool { return !fresh[c] })); n > 0 {
-			fmt.Fprintf(&b, "- Not pushed: %d new %s on %s\n", n, plural(n, "commit"), ref.name)
-		}
+	for _, r := range commits {
+		fmt.Fprintf(&b, "- Not pushed: %d new %s on %s\n", r.fresh, plural(r.fresh, "commit"), r.name)
 	}
 	b.WriteString(`
 Save it now, finished or not. It needs no pull request yet.
 - Commit it to a branch and push that branch. Never push to main: when the work is on main, make a branch for it first.
-- Leave out a file that isn't from your work in this session, and never commit a key or a password. A file that must stay on this machine goes in .gitignore.
+- Leave out files and commits that aren't from your work in this session, and never commit a key or a password. A file that must stay on this machine goes in .gitignore.
 - When git refuses the push because the branch on GitHub has moved on, push to a new branch name. Never force it.
 If the person asked you not to commit or push, leave it as it is and say so in one line.
 Then give your answer again in short, because your last message may be the only one that is read.`)
-	return b.String(), nil
+	return b.String()
 }
 
 // some lists the first names and counts the rest.
