@@ -121,11 +121,15 @@ istack prove      on                                           never        0
 formatter         off: no format: line in harness/checks       never        0
 
 Counted on this machine since 1 Dec 2026.
+The first skill counted in this project ran on 1 Dec 2026 at 10:41. Any before that are not in the table.
+A skill counts when Claude calls it or you type it, not when Claude opens its file or runs its script.
 ```
 
 The rows are the plugins that `.claude/settings.json` switches on, with the skills of each that were used, then the skills in `.claude/skills/`, the two reviews Claude Code builds in, any other skill that was used, and istack's own parts. `claude plugin list` tells a plugin's version and state.
 
 Skills are counted by two hooks in `.claude/settings.json` that run `istack skill-used`: `PostToolUse` with the matcher `Skill` for the skills Claude runs, and `UserPromptExpansion` for the commands you type. The second one is written `istack skill-used || true`, because an older `istack` exits with 2 there, and Claude Code would block the command you typed. Without the hooks the table says so. The first one has `"onFailure": "block"`, so on a machine without `istack` Claude is told that nothing is counted. The skill has run by then.
+
+So a 0 is not always proof that nobody used a skill. Two uses are not counted: one from before the hooks were in the project, also when they arrive in the middle of a session, and one where Claude follows a skill without calling it, by opening its file or running its script. Skills a subagent calls are counted.
 
 ## `istack merge`
 
@@ -233,6 +237,8 @@ Bash(gh pr merge*)
 Bash(gh api *pulls/*/merge*)
 Bash(gh api *mergePullRequest*)
 ```
+
+The template's list has more than `istack doctor` asks for: the short form `git commit -n`, the rules for `-n` and a force push once more for a command that starts with an option of git itself, such as `git -C ../app commit -n`, and a command that switches the hooks off with `-c core.hooksPath=`.
 
 ## The event log
 

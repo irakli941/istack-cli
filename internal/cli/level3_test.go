@@ -205,6 +205,27 @@ func TestParts(t *testing.T) {
 		code, out := newRepo(t).istack("parts")
 		expect(t, code, out, cli.OK, "Nothing is counted on this machine yet.")
 	})
+	t.Run("says since when this project's skills are counted, and what counts", func(t *testing.T) {
+		r := newRepo(t)
+		at := func(clock, project, part string) string {
+			return `{"time":"2026-01-02T` + clock + `:00Z","project":"` + project + `","part":"` + part + `"}` + "\n"
+		}
+		log := at("08:00", "/elsewhere", "deslop") + at("09:00", r.dir, "istack check") + at("10:00", r.dir, "code-review") + at("11:00", r.dir, "deslop")
+		if err := os.WriteFile(filepath.Join(filepath.Dir(r.log.Path), "uses.jsonl"), []byte(log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		first := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC).Local().Format("2 Jan 2006 at 15:04")
+		code, out := r.istack("parts")
+		expect(t, code, out, cli.OK,
+			"The first skill counted in this project ran on "+first+". Any before that are not in the table.\n",
+			"A skill counts when Claude calls it or you type it, not when Claude opens its file or runs its script.\n")
+	})
+	t.Run("says when no skill of this project is counted yet", func(t *testing.T) {
+		r := newRepo(t)
+		r.istack("check")
+		code, out := r.istack("parts")
+		expect(t, code, out, cli.OK, "No skill is counted in this project yet. Any used before its hooks were there are not in the table.\n")
+	})
 	t.Run("says when no hook counts skills", func(t *testing.T) {
 		r := newRepo(t)
 		r.write(".claude/settings.json", "{}")
