@@ -26,9 +26,19 @@ func Environ() []string {
 
 // Output runs git in dir and returns what it printed, without the final newline.
 func Output(ctx context.Context, dir string, args ...string) (string, error) {
+	return output(ctx, dir, Environ(), args)
+}
+
+// InHook is Output for a command that git itself started from a hook. It reads and writes the
+// index git named there, which "git commit -a" keeps apart from the usual one.
+func InHook(ctx context.Context, dir string, args ...string) (string, error) {
+	return output(ctx, dir, os.Environ(), args)
+}
+
+func output(ctx context.Context, dir string, env, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	cmd.Env = Environ()
+	cmd.Env = env
 	Gently(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

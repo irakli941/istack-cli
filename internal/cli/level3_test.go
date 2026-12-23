@@ -430,3 +430,235 @@ func TestLevel3Rules(t *testing.T) {
 		}
 	})
 }
+
+// The formatter of these tests appends a line that says it ran, and fails on a file that asks
+// for it.
+const tidy = `#!/bin/sh
+grep -q break "$1" && { echo "cannot read this" >&2; exit 1; }
+grep -q halfway "$1" && { echo tidied >> "$1"; echo "gave up" >&2; exit 1; }
+grep -q tidied "$1" || echo tidied >> "$1"
+`
+
+// formatting is a project whose hooks run, with a formatter.
+func formatting(t *testing.T) *repo {
+	t.Helper()
+	r := newRepo(t)
+	r.write("harness/checks", passing+"format: sh tidy.sh\n")
+	r.write("tidy.sh", tidy)
+	r.write(".githooks/pre-commit", fixture(t, "pre-commit"))
+	r.chmod(".githooks/pre-commit", 0o755)
+	r.write("old.txt", "old\n")
+	r.commit("a formatter")
+	r.git("config", "core.hooksPath", ".githooks")
+	return r
+}
+
+// say runs git with the hooks and returns what it and they printed.
+func (r *repo) say(dir string, args ...string) string {
+	r.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		r.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return string(out)
+}
+
+// committed is a file as the newest commit holds it.
+func (r *repo) committed(file string) string {
+	r.t.Helper()
+	return r.git("show", "HEAD:"+file)
+}
+
+func TestFormatStaged(t *testing.T) {
+	clean := func(t *testing.T, r *repo) {
+		t.Helper()
+		if left := r.git("status", "--porcelain"); left != "" {
+			t.Errorf("left after the commit:\n%s", left)
+		}
+	}
+	t.Run("formats what is committed and names it", func(t *testing.T) {
+		r := formatting(t)
+		r.write("a.txt", "a\n")
+		r.write("src/café menu [1].txt", "b\n")
+		r.git("add", "--all")
+		said := r.say(r.dir, "commit", "--quiet", "--message", "x")
+		if !strings.Contains(said, "istack: formatted and staged: ") || !strings.Contains(said, "a.txt") || !strings.Contains(said, "menu [1].txt") {
+			t.Errorf("said %s", said)
+		}
+		for _, file := range []string{"a.txt", "src/café menu [1].txt"} {
+			if got := r.committed(file); !strings.HasSuffix(got, "tidied") {
+				t.Errorf("%s was committed as %q", file, got)
+			}
+		}
+		clean(t, r)
+		if got := r.uses(); !slices.Equal(got, []string{r.dir + " formatter"}) {
+			t.Errorf("uses %q", got)
+		}
+	})
+	t.Run("formats what commit -a stages", func(t *testing.T) {
+		r := formatting(t)
+		r.write("old.txt", "new\n")
+		r.say(r.dir, "commit", "--quiet", "--all", "--message", "x")
+		if got := r.committed("old.txt"); got != "new\ntidied" {
+			t.Errorf("committed %q", got)
+		}
+		clean(t, r)
+	})
+	t.Run("does nothing for a commit that names its files, and says so", func(t *testing.T) {
+		r := formatting(t)
+		r.write("old.txt", "new\n")
+		said := r.say(r.dir, "commit", "--quiet", "--message", "x", "--", "old.txt")
+		if !strings.Contains(said, "nothing was formatted, because this commit names its files") {
+			t.Errorf("said %s", said)
+		}
+		if got := r.committed("old.txt"); got != "new" {
+			t.Errorf("committed %q", got)
+		}
+		clean(t, r)
+	})
+	t.Run("formats in a worktree, with commit and commit -a", func(t *testing.T) {
+		r := formatting(t)
+		worktree := filepath.Join(t.TempDir(), "work tree")
+		r.git("worktree", "add", "--quiet", worktree, "-b", "work")
+		for _, args := range [][]string{{"commit", "--quiet", "--message", "x"}, {"commit", "--quiet", "--all", "--message", "y"}} {
+			if err := os.WriteFile(filepath.Join(worktree, "old.txt"), []byte(args[len(args)-1]+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(args, "--all") {
+				r.git("-C", worktree, "add", "old.txt")
+			}
+			r.say(worktree, args...)
+			if got := r.git("-C", worktree, "show", "HEAD:old.txt"); got != args[len(args)-1]+"\ntidied" {
+				t.Errorf("committed %q", got)
+			}
+			if left := r.git("-C", worktree, "status", "--porcelain"); left != "" {
+				t.Errorf("left after the commit:\n%s", left)
+			}
+		}
+		if got := r.uses(); !slices.Equal(got, []string{r.dir + " formatter", r.dir + " formatter"}) {
+			t.Errorf("uses %q", got)
+		}
+		if left := r.git("status", "--porcelain"); left != "" {
+			t.Errorf("the main checkout changed:\n%s", left)
+		}
+	})
+	t.Run("leaves a partly staged file alone and names it", func(t *testing.T) {
+		r := formatting(t)
+		r.write("old.txt", "staged\n")
+		r.git("add", "old.txt")
+		r.write("old.txt", "staged\nnot yet\n")
+		said := r.say(r.dir, "commit", "--quiet", "--message", "x")
+		if !strings.Contains(said, "they have changes that aren't staged: old.txt") {
+			t.Errorf("said %s", said)
+		}
+		if got, here := r.committed("old.txt"), r.read("old.txt"); got != "staged" || here != "staged\nnot yet\n" {
+			t.Errorf("committed %q, the checkout has %q", got, here)
+		}
+	})
+	t.Run("leaves a symlink and what it points to alone", func(t *testing.T) {
+		r := formatting(t)
+		outside := filepath.Join(t.TempDir(), "outside")
+		if err := os.WriteFile(outside, []byte("outside\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, r.path("link")); err != nil {
+			t.Fatal(err)
+		}
+		r.git("add", "link")
+		r.say(r.dir, "commit", "--quiet", "--message", "x")
+		if got, _ := os.ReadFile(outside); string(got) != "outside\n" {
+			t.Errorf("the target holds %q", got)
+		}
+	})
+	t.Run("a formatter that fails never stops the commit, and nothing of that file is staged", func(t *testing.T) {
+		r := formatting(t)
+		r.write("broken.txt", "break\n")
+		r.write("half.txt", "halfway\n")
+		r.write("fine.txt", "fine\n")
+		r.git("add", "--all")
+		said := r.say(r.dir, "commit", "--quiet", "--message", "x")
+		for _, piece := range []string{
+			"the formatter failed on broken.txt, so nothing of it was staged: cannot read this",
+			"the formatter failed on half.txt, so nothing of it was staged: gave up",
+			"formatted and staged: fine.txt",
+		} {
+			if !strings.Contains(said, piece) {
+				t.Errorf("no %q in %s", piece, said)
+			}
+		}
+		if got := r.committed("half.txt"); got != "halfway" {
+			t.Errorf("committed %q", got)
+		}
+	})
+	for name, checks := range map[string]string{
+		"no format line":      passing,
+		"a blank format line": passing + "format: {{FORMAT_COMMAND}}\n",
+	} {
+		t.Run("does nothing with "+name, func(t *testing.T) {
+			r := formatting(t)
+			r.write("harness/checks", checks)
+			r.write("a.txt", "a\n")
+			r.git("add", "--all")
+			if said := r.say(r.dir, "commit", "--quiet", "--message", "x"); said != "" {
+				t.Errorf("said %s", said)
+			}
+			if got := r.committed("a.txt"); got != "a" || r.uses() != nil {
+				t.Errorf("committed %q, uses %q", got, r.uses())
+			}
+		})
+	}
+	t.Run("concluding a merge formats only what differs from both sides", func(t *testing.T) {
+		r := formatting(t)
+		r.git("config", "core.hooksPath", "none")
+		r.git("checkout", "--quiet", "-b", "other")
+		r.write("old.txt", "theirs\n")
+		r.write("theirs.txt", "theirs\n")
+		r.commit("theirs")
+		r.git("checkout", "--quiet", "main")
+		r.write("old.txt", "ours\n")
+		r.commit("ours")
+		cmd := exec.Command("git", "merge", "--quiet", "other")
+		cmd.Dir = r.dir
+		if err := cmd.Run(); err == nil {
+			t.Fatal("no conflict to settle")
+		}
+		r.git("config", "core.hooksPath", ".githooks")
+		r.write("old.txt", "both\n")
+		r.git("add", "old.txt")
+		r.say(r.dir, "commit", "--quiet", "--no-edit")
+		if got := r.committed("old.txt"); got != "both\ntidied" {
+			t.Errorf("the settled file was committed as %q", got)
+		}
+		if got := r.committed("theirs.txt"); got != "theirs" {
+			t.Errorf("their file was committed as %q", got)
+		}
+		clean(t, r)
+	})
+	t.Run("the hook says when istack is not there, and the commit goes through", func(t *testing.T) {
+		r := formatting(t)
+		r.write("a.txt", "a\n")
+		r.git("add", "a.txt")
+		path := "/usr/bin" + string(os.PathListSeparator) + "/bin"
+		t.Setenv("PATH", path)
+		said := r.say(r.dir, "commit", "--quiet", "--message", "x")
+		if !strings.Contains(said, "istack is not on the PATH, so nothing was formatted.") {
+			t.Errorf("said %s", said)
+		}
+		if got := r.committed("a.txt"); got != "a" {
+			t.Errorf("committed %q", got)
+		}
+	})
+	t.Run("an istack that doesn't know the command doesn't stop a commit", func(t *testing.T) {
+		r := formatting(t)
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "istack"), []byte("#!/bin/sh\nexit 2\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		r.write("a.txt", "a\n")
+		r.git("add", "a.txt")
+		r.say(r.dir, "commit", "--quiet", "--message", "x")
+	})
+}

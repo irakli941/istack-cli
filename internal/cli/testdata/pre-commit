@@ -246,3 +246,10 @@ if [ -n "$found" ]; then
   echo 'If it is made up, write "not a secret" on the same line.' >&2
   exit 1
 fi
+
+# What is committed gets formatted last, whoever wrote it. A formatter never stops a commit.
+if command -v istack >/dev/null 2>&1; then
+  istack format-staged || true
+else
+  echo "istack is not on the PATH, so nothing was formatted." >&2
+fi

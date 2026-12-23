@@ -44,6 +44,7 @@ const usage = `Usage: istack <command>
   prove <command>         Show that a bug fix's test fails without the fix and passes with it.
   docs                    Find broken links, orphan pages, stale pages and status contradictions in docs/.
   doctor                  Prove this project's guards still work: the git hooks and the deny list.
+  format-staged           Format the files a commit is about to hold. For the pre-commit hook.
   format-edited           Format the file Claude Code just wrote. For its PostToolUse hook.
   parts                   Show which parts and skills are on, and when each was last used.
   skill-used              Record the skill Claude Code just used. For its hooks.
@@ -79,6 +80,7 @@ var commands = map[string]command{
 	"docs":          noArguments("docs", lintDocs),
 	"doctor":        noArguments("doctor", tryGuards),
 	"format-edited": noArguments("format-edited", formatEdited),
+	"format-staged": formatStaged,
 	"skill-used":    skillUsed,
 	"parts":         noArguments("parts", showParts),
 	"update":        noArguments("update", bringUp),
@@ -205,6 +207,14 @@ func showParts(ctx context.Context, p Process) int {
 
 func formatEdited(ctx context.Context, p Process) int {
 	format.Edited(ctx, p.startedIn(), p.Stdin)
+	return OK
+}
+
+// formatStaged always exits 0: it must never fail a commit.
+func formatStaged(ctx context.Context, p Process, _ []string) int {
+	if format.Staged(ctx, p.Dir, p.Stdout) {
+		p.used(ctx, p.Dir, parts.Formatter)
+	}
 	return OK
 }
 
