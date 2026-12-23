@@ -81,7 +81,7 @@ func (r *run) pullRequest(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	verdicts, err := pull.Rules(ctx, r.Root, r.cfg, request)
+	verdicts, err := pull.Rules(ctx, r.Root, r.cfg, request, r.Events)
 	if err != nil {
 		return err
 	}

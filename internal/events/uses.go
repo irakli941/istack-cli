@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -14,8 +15,19 @@ import (
 // event log in a few days, and then "last used" would be lost.
 type Use struct {
 	Time    time.Time `json:"time"`
-	Project string    `json:"project"` // the main checkout, so worktrees count for it
-	Part    string    `json:"part"`    // a skill's name, or one such as "istack check"
+	Project string    `json:"project"`         // the main checkout, so worktrees count for it
+	Part    string    `json:"part"`            // a skill's name, or one such as "istack check"
+	Specs   []string  `json:"specs,omitempty"` // the specs a grilling was asked about
+}
+
+// LastGrilling returns when a grilling in project last named one of paths.
+func LastGrilling(uses []Use, project string, paths ...string) (last time.Time, found bool) {
+	for _, u := range uses {
+		if u.Project == project && slices.ContainsFunc(u.Specs, func(spec string) bool { return slices.Contains(paths, spec) }) && !u.Time.Before(last) {
+			last, found = u.Time, true
+		}
+	}
+	return last, found
 }
 
 // usesPath is the file beside the event log, or "" when nothing is logged.
@@ -26,10 +38,11 @@ func (l Log) usesPath() string {
 	return filepath.Join(filepath.Dir(l.Path), "uses.jsonl")
 }
 
-// Used records that project used part. Like Record, it reports nothing.
-func (l Log) Used(project, part string) {
+// Used records that project used part, and the specs a grilling named. Like Record, it reports
+// nothing.
+func (l Log) Used(project, part string, specs ...string) {
 	if path := l.usesPath(); path != "" {
-		appendLine(path, Use{now(), project, part})
+		appendLine(path, Use{now(), project, part, specs})
 	}
 }
 

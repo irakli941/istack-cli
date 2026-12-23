@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/irakli941/istack-cli/internal/config"
+	"github.com/irakli941/istack-cli/internal/events"
 	"github.com/irakli941/istack-cli/internal/git"
 	"github.com/irakli941/istack-cli/internal/prove"
 )
@@ -76,6 +77,7 @@ type change struct {
 	ctx  context.Context
 	root string
 	cfg  config.Config
+	log  events.Log
 	base string // the newest commit of the base branch
 	text string // the body without its comments
 	// What the "Kind:" lines say, from level 3 on. strange is a line that says something else.
@@ -84,13 +86,13 @@ type change struct {
 }
 
 // Rules holds the pull request to every rule of the project's level.
-func Rules(ctx context.Context, root string, cfg config.Config, r Request) ([]Verdict, error) {
+func Rules(ctx context.Context, root string, cfg config.Config, r Request, log events.Log) ([]Verdict, error) {
 	base, err := git.Fetch(ctx, root, r.Base)
 	if err != nil {
 		return nil, err
 	}
 	text := comment.ReplaceAllString(strings.ReplaceAll(r.Body, "\r\n", "\n"), "")
-	c := change{Request: r, ctx: ctx, root: root, cfg: cfg, base: base, text: text}
+	c := change{Request: r, ctx: ctx, root: root, cfg: cfg, log: log, base: base, text: text}
 	type held struct {
 		name string
 		hold func() (bool, string, error)
@@ -102,6 +104,9 @@ func Rules(ctx context.Context, root string, cfg config.Config, r Request) ([]Ve
 		rules = append(rules, held{"review", c.review}, held{"kind", c.kind}, held{"fix", c.provenFix}, held{"feature", c.triedFeature}, held{"guards", c.guards})
 	case cfg.Level == 2:
 		rules = append(rules, held{"review", c.review}, held{"fix", c.provenFix}, held{"guards", c.guards})
+	}
+	if cfg.Level >= 4 {
+		rules = append(rules, held{"spec", c.spec})
 	}
 	var verdicts []Verdict
 	for _, rule := range rules {
@@ -122,7 +127,7 @@ func Screens(ctx context.Context, root string, cfg config.Config, number int, st
 	r, err := View(ctx, root, number, ForRules, stderr)
 	var verdicts []Verdict
 	if err == nil {
-		verdicts, err = Rules(ctx, root, cfg, r)
+		verdicts, err = Rules(ctx, root, cfg, r, events.Log{}) // Level 1 has no rule that reads the log.
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)

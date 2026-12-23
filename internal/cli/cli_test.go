@@ -956,9 +956,9 @@ func TestCommandLine(t *testing.T) {
 		})
 		t.Run(command+" in a project written for a newer istack", func(t *testing.T) {
 			r := newRepo(t)
-			r.write("harness/checks", "istack: 4\ncheck lint: true\ncheck test: true\n")
+			r.write("harness/checks", "istack: 5\ncheck lint: true\ncheck test: true\n")
 			code, out := r.istack(command)
-			expect(t, code, out, cli.Error, "needs istack level 4 and this istack knows up to 3. Run: istack update")
+			expect(t, code, out, cli.Error, "needs istack level 5 and this istack knows up to 4. Run: istack update")
 		})
 		t.Run(command+" in a project without harness/checks", func(t *testing.T) {
 			r := newRepo(t)

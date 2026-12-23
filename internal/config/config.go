@@ -19,7 +19,7 @@ const Path = "harness/checks"
 
 // The newest rules level this build knows. A rule that could fail a project that passes today
 // only ever ships as a new level, so updating istack never turns a project red.
-const maxLevel = 3
+const maxLevel = 4
 
 const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>", "screens: <path>", "tests: <path>", "guards: <path>" or "after <path>: <step>". A newer istack may know more lines: istack update`
 
