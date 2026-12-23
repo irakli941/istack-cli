@@ -126,8 +126,10 @@ func Run(ctx context.Context, root string, cfg config.Config, base, command stri
 	if err != nil {
 		return false, err
 	}
-	// What docs/ says is no part of the proof, so writing the decision down later doesn't undo it.
-	proven := slices.DeleteFunc(slices.Clone(fix), func(file string) bool { return strings.HasPrefix(file, "docs/") })
+	// A page in docs/ is no part of the proof, so writing the decision down later doesn't undo it.
+	proven := slices.DeleteFunc(slices.Clone(fix), func(file string) bool {
+		return strings.HasPrefix(file, "docs/") && strings.HasSuffix(file, ".md")
+	})
 	if len(proven) == 0 {
 		proven = fix
 	}

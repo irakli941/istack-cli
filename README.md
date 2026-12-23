@@ -190,7 +190,7 @@ istack prove go test ./internal/cart -run TestEmptyCart
 
 A test that passes with and without the fix proves nothing. `istack prove` runs the command with the fix. Then it takes everything but the tests back to where the branch left `main`, runs the command again, and puts the fix back. The test has to pass the first time and fail the second. Commit the fix and its test first. For a pull request that isn't based on `main`, name its base: `istack prove --base <branch> <command>`.
 
-`istack merge` finds the proof by itself. When the test or the fix changes after that, prove it again. A change under `docs/` doesn't count, unless the fix is only there.
+`istack merge` finds the proof by itself. When the test or the fix changes after that, prove it again. A change to a page under `docs/` doesn't count, unless the fix is only there.
 
 ## `istack update`
 

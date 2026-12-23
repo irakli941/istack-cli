@@ -33,6 +33,8 @@ const (
 	patience = time.Minute
 	// How long GitHub gets to start its own checks on a commit.
 	checksStart = 15 * time.Second
+	// How many files a step to do by hand names. GitHub limits how long the body can be.
+	namedFiles = 3
 )
 
 // RefusedError says why a pull request may not be merged yet.
@@ -82,6 +84,11 @@ func try(ctx context.Context, o check.Options, request pull.Request) (merged boo
 	if err := broken(verdicts); err != nil {
 		return false, err
 	}
+	// Before the slow checks, because git refuses a path that can't be.
+	steps, err := byHand(ctx, o.Root, cfg.After)
+	if err != nil {
+		return false, err
+	}
 	summary, err := checked(ctx, cfg, o)
 	if err != nil {
 		return false, err
@@ -95,10 +102,6 @@ func try(ctx context.Context, o check.Options, request pull.Request) (merged boo
 		return false, err
 	}
 	// Last, so it is also the last thing the merge prints.
-	steps, err := byHand(ctx, o.Root, cfg.After)
-	if err != nil {
-		return false, err
-	}
 	lines = append(lines, steps...)
 	return land(ctx, o, request, strings.Join(lines, "\n"))
 }
@@ -121,7 +124,11 @@ func byHand(ctx context.Context, root string, after []config.After) ([]string, e
 	}
 	for i, step := range steps {
 		changed := slices.Compact(slices.Sorted(slices.Values(files[step])))
-		steps[i] = fmt.Sprintf("- still to do by hand: %s (changed: %s)", step, strings.Join(changed, ", "))
+		more := ""
+		if rest := len(changed) - namedFiles; rest > 0 {
+			changed, more = changed[:namedFiles], fmt.Sprintf(" and %d more", rest)
+		}
+		steps[i] = fmt.Sprintf("- still to do by hand: %s (changed: %s%s)", step, strings.Join(changed, ", "), more)
 	}
 	return steps, nil
 }

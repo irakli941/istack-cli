@@ -202,16 +202,29 @@ func TestMerge(t *testing.T) {
 		p := newRequest(t)
 		p.write("harness/checks", level2+"after app.toml: npm run deploy\nafter extensions: npm run deploy\nafter schema: tell the team\n")
 		p.write("app.toml", "new\n")
-		p.write("extensions/a.txt", "new\n")
+		for _, name := range []string{"a", "b", "c"} {
+			p.write("extensions/"+name+".txt", "new\n")
+		}
 		p.set("body", ready+"\nGuards changed: names the steps after a merge\n")
 		p.push("change what is deployed by hand")
 		code, out := p.istack("merge", "7")
-		expect(t, code, out, cli.OK, "- still to do by hand: npm run deploy (changed: app.toml, extensions/a.txt)\n")
+		expect(t, code, out, cli.OK, "- still to do by hand: npm run deploy (changed: app.toml, extensions/a.txt, extensions/b.txt and 1 more)\n")
 		if strings.Contains(out, "tell the team") {
 			t.Errorf("a step nobody needs:\n%s", out)
 		}
 		if _, body := p.saved(); !strings.Contains(body, "- still to do by hand: npm run deploy") {
 			t.Errorf("the pull request doesn't say it:\n%s", body)
+		}
+	})
+	t.Run("refuses a path git can't read before the checks run", func(t *testing.T) {
+		p := newRequest(t)
+		p.write("harness/checks", level2+"after /infra: deploy it\n")
+		p.set("body", ready+"\nGuards changed: names the steps after a merge\n")
+		p.push("a path outside the project")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Error, "outside repository")
+		if strings.Contains(out, "> test") {
+			t.Errorf("the checks ran first:\n%s", out)
 		}
 	})
 	t.Run("does not run the checks again on files that passed", func(t *testing.T) {
@@ -589,6 +602,16 @@ func TestProve(t *testing.T) {
 		p.write("docs/price.md", "another\n")
 		p.push("another price")
 		code, out = p.istack("check", "--pr", "7")
+		expect(t, code, out, cli.Failed, "- FAIL fix")
+	})
+	t.Run("asks again when code in docs/ changed after the proof", func(t *testing.T) {
+		p := fixed(t)
+		p.write("docs/site/app.js", "good\n")
+		p.push("the site too")
+		p.istack("prove", test)
+		p.write("docs/site/app.js", "another\n")
+		p.push("another site")
+		code, out := p.istack("check", "--pr", "7")
 		expect(t, code, out, cli.Failed, "- FAIL fix")
 	})
 	t.Run("asks again when the test changed after the proof", func(t *testing.T) {
