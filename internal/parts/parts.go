@@ -251,6 +251,8 @@ func formatter(ctx context.Context, root string, cfg config.Config) string {
 		return "off: the format: line is still a blank"
 	case doctor.HooksOn(ctx, root) != nil:
 		return "off: git doesn't run the hooks in .githooks here"
+	case !doctor.HookFormats(root):
+		return "off: .githooks/pre-commit doesn't run \"istack format-staged\""
 	}
 	return "on"
 }

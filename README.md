@@ -101,7 +101,7 @@ It leaves these alone:
 - While a commit concludes a merge, a file that is the same as on one of the sides.
 - Every file, in `git commit <file>`. git commits from a second index there, so the file would look changed afterwards. The output says so.
 
-A formatter that fails on a file gets one line with the reason, nothing of that file is staged, and the commit goes on. `istack check` is where bad formatting fails. The formatter gets every staged file, so use one that skips what it doesn't know, or a command that checks the name itself. Without `istack` on the `PATH` the hook says that nothing was formatted.
+When the formatter fails, one line names the files and the first reason, nothing of them is staged, and the commit goes on. `istack check` is where bad formatting fails. The formatter gets every staged file, so use one that skips what it doesn't know, or a command that checks the name itself. Without `istack` on the `PATH` the hook says that nothing was formatted.
 
 `istack format-edited` still works for a project that calls it. It formats files of the project the session is in, its worktrees included, and never runs another repository's formatter.
 

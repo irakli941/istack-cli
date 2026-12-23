@@ -208,6 +208,13 @@ func formats(ctx context.Context, root string) error {
 	return nil
 }
 
+// HookFormats reports whether the project's pre-commit hook asks for formatting. An older hook
+// doesn't.
+func HookFormats(root string) bool {
+	hook, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(preCommit)))
+	return err == nil && bytes.Contains(hook, []byte("istack format-staged"))
+}
+
 // HooksOn fails when git doesn't run the project's hooks in the checkout at root.
 func HooksOn(ctx context.Context, root string) error {
 	if path, _ := git.Output(ctx, root, "config", "--get", "core.hooksPath"); path != hooksPath {

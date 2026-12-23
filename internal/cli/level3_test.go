@@ -248,16 +248,18 @@ func TestParts(t *testing.T) {
 		rows(t, out, map[string]string{"pstack": "on, version unknown never 0"})
 	})
 	formatters := map[string]struct {
-		line, hooks, state string
+		line, hooks, preCommit, state string
 	}{
-		"ready":                   {"format: true", ".githooks", "on"},
-		"not chosen":              {"format: {{FORMAT}}", ".githooks", "off: the format: line is still a blank"},
-		"in hooks git never runs": {"format: true", "elsewhere", "off: git doesn't run the hooks in .githooks here"},
+		"ready":                      {"format: true", ".githooks", fixture(t, "pre-commit"), "on"},
+		"not chosen":                 {"format: {{FORMAT}}", ".githooks", fixture(t, "pre-commit"), "off: the format: line is still a blank"},
+		"in hooks git never runs":    {"format: true", "elsewhere", fixture(t, "pre-commit"), "off: git doesn't run the hooks in .githooks here"},
+		"an older hook doesn't know": {"format: true", ".githooks", "#!/bin/sh\n", `off: .githooks/pre-commit doesn't run "istack format-staged"`},
 	}
 	for name, c := range formatters {
 		t.Run("tells the state of a formatter "+name, func(t *testing.T) {
 			r := newRepo(t)
 			r.write("harness/checks", passing+c.line+"\n")
+			r.write(".githooks/pre-commit", c.preCommit)
 			r.git("config", "core.hooksPath", c.hooks)
 			_, out := r.istack("parts")
 			rows(t, out, map[string]string{"formatter": c.state + " never 0"})
@@ -311,7 +313,7 @@ func TestLevel3Rules(t *testing.T) {
 		"a line in a comment":   {[]string{"<!-- Kind: other -->"}, "- FAIL kind: say what this is"},
 		"a word of its own":     {[]string{"Kind: chore"}, `- FAIL kind: "Kind: chore" is not a kind.`},
 		"the hint pasted as is": {[]string{"Kind: <feature, fix or other>"}, "is not a kind"},
-		"an empty line":         {[]string{"Kind:"}, `"Kind:" is not a kind`},
+		"an empty line":         {[]string{"Kind: "}, "- FAIL kind: say what this is"},
 	}
 	for name, c := range kinds {
 		t.Run("kind: "+name, func(t *testing.T) {
@@ -580,8 +582,7 @@ func TestFormatStaged(t *testing.T) {
 		r.git("add", "--all")
 		said := r.say(r.dir, "commit", "--quiet", "--message", "x")
 		for _, piece := range []string{
-			"the formatter failed on broken.txt, so nothing of it was staged: cannot read this",
-			"the formatter failed on half.txt, so nothing of it was staged: gave up",
+			"the formatter failed, so nothing was staged of: broken.txt, half.txt (cannot read this)",
 			"formatted and staged: fine.txt",
 		} {
 			if !strings.Contains(said, piece) {

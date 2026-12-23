@@ -187,6 +187,7 @@ func (c *change) readKinds() {
 	for _, line := range kindLine.FindAllStringSubmatch(c.text, -1) {
 		for word := range strings.SplitSeq(line[1], ",") {
 			switch word = strings.ToLower(strings.TrimSpace(word)); word {
+			case "":
 			case "feature", "fix", "other":
 				c.kinds[word] = true
 			default:

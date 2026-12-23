@@ -2,6 +2,7 @@ package format
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -134,14 +135,20 @@ func run(ctx context.Context, root, command string, files []string, out io.Write
 	}
 	running.Wait()
 
-	var formatted []string
+	var formatted, failed []string
+	why := ""
 	for i, file := range files {
 		switch {
 		case problems[i] != "":
-			fmt.Fprintf(out, "istack: the formatter failed on %s, so nothing of it was staged: %s\n", file, problems[i])
+			failed = append(failed, file)
+			why = cmp.Or(why, problems[i])
 		case changed[i]:
 			formatted = append(formatted, file)
 		}
+	}
+	// One line however many: many formatters refuse each file of a language they don't know.
+	if len(failed) > 0 {
+		fmt.Fprintf(out, "istack: the formatter failed, so nothing was staged of: %s (%s)\n", strings.Join(failed, ", "), why)
 	}
 	return formatted
 }
