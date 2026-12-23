@@ -4,7 +4,8 @@
 # this hook on, and `istack doctor` tries it.
 #
 # It names the file and never prints the line. A made-up key in a test is let through when its
-# line says "not a secret". A step of your own goes at the end: istack doctor looks for "Refused".
+# line says "not a secret". istack doctor looks for "Refused". A step of your own goes above the
+# formatting at the end, with "|| exit 1".
 
 # Any bytes are text here. Without this, macOS stops reading at the first one that isn't UTF-8.
 locale=${LC_ALL-}

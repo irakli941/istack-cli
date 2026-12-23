@@ -206,7 +206,7 @@ Problems fail the check. Warnings don't, because time passing must not block an 
 ## What `istack doctor` checks
 
 - `.githooks/pre-push` refuses a push to `main` and a push that deletes it, and lets a push to a branch named `main-menu` through. The hook decides in plain `sh`, so it refuses on a machine without `istack` too.
-- At level 2, `.githooks/pre-commit` refuses a commit with a secret key or a `.env` file, and lets an ordinary line through. The template's hook knows the keys of more than 100 services, private keys and database addresses with a password in them, and random values whose name says `secret`, `token`, `password` or `key`. It reads text and binary files. It must print `Refused` when it does. A step of your own goes at the end of the hook.
+- At level 2, `.githooks/pre-commit` refuses a commit with a secret key or a `.env` file, and lets an ordinary line through. The template's hook knows the keys of more than 100 services, private keys and database addresses with a password in them, and random values whose name says `secret`, `token`, `password` or `key`. It reads text and binary files. It must print `Refused` when it does. A step of your own goes above the formatting at the end of the hook, with `|| exit 1`.
 - `core.hooksPath` is `.githooks`, so git runs those hooks.
 - A `SessionStart` hook in `.claude/settings.json` sets `core.hooksPath`, so a fresh clone gets the hooks in its first session.
 - At level 3, when `harness/checks` has a `format:` line, `.githooks/pre-commit` formats what is staged. The `istack` on the `PATH` has to know `istack format-staged`.
