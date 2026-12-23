@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/irakli941/istack-cli/internal/format"
 	"github.com/irakli941/istack-cli/internal/git"
 	"github.com/irakli941/istack-cli/internal/merge"
+	"github.com/irakli941/istack-cli/internal/parts"
 	"github.com/irakli941/istack-cli/internal/prove"
 	"github.com/irakli941/istack-cli/internal/shell"
 	"github.com/irakli941/istack-cli/internal/update"
@@ -42,7 +44,10 @@ const usage = `Usage: istack <command>
   prove <command>         Show that a bug fix's test fails without the fix and passes with it.
   docs                    Find broken links, orphan pages, stale pages and status contradictions in docs/.
   doctor                  Prove this project's guards still work: the git hooks and the deny list.
+  format-staged           Format the files a commit is about to hold. For the pre-commit hook.
   format-edited           Format the file Claude Code just wrote. For its PostToolUse hook.
+  parts                   Show which parts and skills are on, and when each was last used.
+  skill-used              Record the skill Claude Code just used. For its hooks.
   update                  Bring istack to its latest release: the program, and this project's files on a branch.
   record <check> <reason> Log something a hook refused. For the pre-push hook.
   version                 Print the version.
@@ -75,6 +80,9 @@ var commands = map[string]command{
 	"docs":          noArguments("docs", lintDocs),
 	"doctor":        noArguments("doctor", tryGuards),
 	"format-edited": noArguments("format-edited", formatEdited),
+	"format-staged": formatStaged,
+	"skill-used":    skillUsed,
+	"parts":         noArguments("parts", showParts),
 	"update":        noArguments("update", bringUp),
 	"record":        record,
 	"version":       noArguments("version", printVersion),
@@ -117,6 +125,7 @@ func check(ctx context.Context, p Process, args []string) int {
 		return p.fail(errors.New("usage: istack check [--pr <number>]"))
 	}
 	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
+		p.used(ctx, root, parts.Check)
 		return checks.Run(ctx, cfg, checks.Options{Root: root, PR: *pr, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events})
 	})
 }
@@ -130,6 +139,7 @@ func mergeRequest(ctx context.Context, p Process, args []string) int {
 		return p.fail(errors.New("usage: istack merge <number>"))
 	}
 	return p.inProject(ctx, func(root string, _ config.Config) (bool, error) {
+		p.used(ctx, root, parts.Merge)
 		result := events.Event{Project: root, Command: "merge", Check: "merge", Result: events.Pass}
 		err := merge.Run(ctx, checks.Options{Root: root, PR: number, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events})
 		if refused, ok := errors.AsType[merge.RefusedError](err); ok {
@@ -168,6 +178,7 @@ func proveFix(ctx context.Context, p Process, args []string) int {
 		return p.fail(errors.New("usage: istack prove [--base <branch>] <command that runs the test>"))
 	}
 	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
+		p.used(ctx, root, parts.Prove)
 		return prove.Run(ctx, root, cfg, base, command, p.Stdout)
 	})
 }
@@ -184,17 +195,75 @@ func lintDocs(ctx context.Context, p Process) int {
 
 func tryGuards(ctx context.Context, p Process) int {
 	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
-		return doctor.Run(ctx, root, cfg.Level, p.Stdout, p.Events), nil
+		return doctor.Run(ctx, root, cfg, p.Stdout, p.Events), nil
+	})
+}
+
+func showParts(ctx context.Context, p Process) int {
+	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
+		return true, parts.Show(ctx, root, cfg, p.Events, p.Stdout)
 	})
 }
 
 func formatEdited(ctx context.Context, p Process) int {
-	project := p.Project
-	if project == "" {
-		project = p.Dir
-	}
-	format.Edited(ctx, project, p.Stdin)
+	format.Edited(ctx, p.startedIn(), p.Stdin)
 	return OK
+}
+
+// formatStaged always exits 0: it must never fail a commit.
+func formatStaged(ctx context.Context, p Process, _ []string) int {
+	if format.Staged(ctx, p.Dir, p.Stdout) {
+		p.used(ctx, p.Dir, parts.Formatter)
+	}
+	return OK
+}
+
+// startedIn is the folder Claude Code was started in, wherever its hook runs.
+func (p Process) startedIn() string {
+	if p.Project != "" {
+		return p.Project
+	}
+	return p.Dir
+}
+
+// skillUsed records the skill a Claude Code hook tells of. It ignores what it can't use and
+// always exits 0: an exit code of 2 would block the command a person typed.
+func skillUsed(ctx context.Context, p Process, _ []string) int {
+	if skill := usedSkill(p.Stdin); skill != "" {
+		p.used(ctx, p.startedIn(), skill)
+	}
+	return OK
+}
+
+// usedSkill reads the skill from what Claude Code sends a hook: Claude ran it with the Skill
+// tool, or a person typed it as a slash command.
+func usedSkill(hook io.Reader) string {
+	var event struct {
+		Name      string `json:"hook_event_name"`
+		Tool      string `json:"tool_name"`
+		Expansion string `json:"expansion_type"`
+		Command   string `json:"command_name"`
+		Input     struct {
+			Skill string `json:"skill"`
+		} `json:"tool_input"`
+	}
+	if err := json.NewDecoder(hook).Decode(&event); err != nil {
+		return ""
+	}
+	switch {
+	case event.Name == "PostToolUse" && event.Tool == "Skill":
+		return event.Input.Skill
+	case event.Name == "UserPromptExpansion" && event.Expansion == "slash_command":
+		return event.Command
+	}
+	return ""
+}
+
+// used records that the project of dir used part. Outside a repository there is no project.
+func (p Process) used(ctx context.Context, dir, part string) {
+	if project, err := git.Main(ctx, dir); err == nil {
+		p.Events.Used(project, part)
+	}
 }
 
 // bringUp updates the program, then the project. A new program does the second part itself,

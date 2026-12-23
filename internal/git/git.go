@@ -26,9 +26,19 @@ func Environ() []string {
 
 // Output runs git in dir and returns what it printed, without the final newline.
 func Output(ctx context.Context, dir string, args ...string) (string, error) {
+	return output(ctx, dir, Environ(), args)
+}
+
+// InHook is Output for a command that git itself started from a hook. It reads and writes the
+// index git named there, which "git commit -a" keeps apart from the usual one.
+func InHook(ctx context.Context, dir string, args ...string) (string, error) {
+	return output(ctx, dir, os.Environ(), args)
+}
+
+func output(ctx context.Context, dir string, env, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	cmd.Env = Environ()
+	cmd.Env = env
 	Gently(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -67,6 +77,20 @@ func CommonDir(ctx context.Context, dir string) (string, error) {
 		common = filepath.Join(dir, common)
 	}
 	return filepath.EvalSymlinks(common)
+}
+
+// Main returns the folder of the repository's main checkout. Every worktree has the same one,
+// also after the worktree is deleted.
+func Main(ctx context.Context, dir string) (string, error) {
+	common, err := CommonDir(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	// A submodule and a bare repository have no checkout around their git folder.
+	if filepath.Base(common) != ".git" {
+		return common, nil
+	}
+	return filepath.Dir(common), nil
 }
 
 // Keep returns a folder for istack's own files inside the repository's git folder, where they

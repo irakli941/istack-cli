@@ -37,8 +37,11 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 | `istack merge <n>` | [Merges a pull request](#istack-merge): only the files that passed every check, on top of the newest `main`. |
 | `istack prove <command>` | [Shows that a bug fix's test catches the bug](#istack-prove): it fails without the fix and passes with it. |
 | `istack docs` | Finds broken links, orphan pages, stale pages, and pages that disagree about a feature's status. |
-| `istack doctor` | Tries the project's guards: the pre-push hook, the setting that makes git run it, and the Claude Code deny list. |
-| `istack format-edited` | Formats the file Claude Code just wrote. Claude Code calls it from a `PostToolUse` hook. |
+| `istack doctor` | Tries the project's [guards](#what-istack-doctor-checks): the git hooks, the setting that makes git run them, and the Claude Code settings. |
+| `istack parts` | [Shows which parts and skills are on](#istack-parts), and when each was last used. |
+| `istack format-staged` | [Formats the files a commit is about to hold](#formatting). The pre-commit hook calls it. |
+| `istack format-edited` | Formats the file Claude Code just wrote, for a project that calls it from a `PostToolUse` hook. |
+| `istack skill-used` | Records the skill Claude Code just used. Its [hooks](#istack-parts) call it. |
 | `istack update` | [Brings istack to its latest release](#istack-update): the program on this machine and the files of this project. |
 | `istack record <check> <reason>` | Logs something a hook refused. The pre-push hook calls it after it has refused a push to `main`. |
 | `istack version` | Prints the version. |
@@ -50,12 +53,14 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 | 2 | `istack` could not do its job: a wrong command, a wrong `harness/checks`, or a tool it needs failed. |
 | 130 | You pressed Ctrl-C. |
 
+`istack format-staged` and `istack skill-used` always exit 0, because neither may stop a commit or a command you typed.
+
 ## `harness/checks`
 
 A project lists what a merge needs in one file, `harness/checks`:
 
 ```
-istack: 2
+istack: 3
 
 check docs: istack docs
 check harness: istack doctor
@@ -68,9 +73,9 @@ screens: app/routes
 guards: .golangci.yml
 ```
 
-- `istack: 2` is the rules level the project was written for. See [Updates never fail a passing project](#updates-never-fail-a-passing-project).
+- `istack: 3` is the rules level the project was written for. See [Updates never fail a passing project](#updates-never-fail-a-passing-project).
 - `check <name>: <command>` is one check. The command is any shell command and runs from the root of the project. Write the command itself, not the name of a script that holds it, such as one in `package.json`: changing this file needs a reason in the pull request, and changing that one doesn't. A project must have a check named `lint` and a check named `test`.
-- `format: <command>` is the formatter. `istack format-edited` runs it with the edited file as its last argument. It formats files of the project the session is in, its worktrees included, and never runs another repository's formatter.
+- `format: <command>` is the formatter. istack runs it from the root of the project, once for each file, with the file's full path as its last argument. See [Formatting](#formatting).
 - `tests: <path>` is where the tests are: a folder such as `test`, or a pattern such as `*_test.go`. Level 2 needs at least one.
 - `screens: <path>` is a file or folder that people see.
 - `guards: <path>` is a file that holds a rule, such as the linter's settings. `harness/checks`, `.claude/settings.json` and `.githooks/` always count as guards.
@@ -84,6 +89,43 @@ guards: .golangci.yml
 At level 2 a check that passes prints one line. When its output has warnings, that line counts them and names the log. A check that fails prints the last 100 lines of its output and the path of the whole log, so the reason is what Claude reads and not the 2,000 lines above it.
 
 At most two `istack check` runs go at once on one machine. A third run waits. Each run holds a local port, 24391 or 24392, until it ends. Set `ISTACK_PLACES` to a list of ports, such as `ISTACK_PLACES=24393`, to change the limit.
+
+## Formatting
+
+The pre-commit hook runs `istack format-staged` after it has looked for secrets. Every file passes through a commit, whether Claude wrote it with an editing tool or through the shell. The command runs the formatter on the staged files, stages what changed, and names those files.
+
+It leaves these alone:
+
+- A file with changes that aren't staged, because formatting it would commit them. The output names it.
+- A symlink and a submodule.
+- While a commit concludes a merge, a file that is the same as on one of the sides.
+- Every file, in `git commit <file>`. git commits from a second index there, so the file would look changed afterwards. The output says so.
+
+When the formatter fails, one line names the files and the first reason, nothing of them is staged, and the commit goes on. `istack check` is where bad formatting fails. The formatter gets every staged file, so use one that skips what it doesn't know, or a command that checks the name itself. Without `istack` on the `PATH` the hook says that nothing was formatted.
+
+`istack format-edited` still works for a project that calls it. It formats files of the project the session is in, its worktrees included, and never runs another repository's formatter.
+
+## `istack parts`
+
+A part that nobody uses should be visible. `istack parts` prints a table with a row for each part of the project: whether it is on, when it was last used on this machine, and how many times.
+
+```
+PART              STATE                                        LAST USED    TIMES
+pstack            on, version 1.0.0                            23 Dec 2026  4
+  pstack:deslop                                                23 Dec 2026  4
+/code-review      on                                           20 Dec 2026  2
+/security-review  on                                           never        0
+istack check      on                                           23 Dec 2026  9
+istack merge      on                                           22 Dec 2026  3
+istack prove      on                                           never        0
+formatter         off: no format: line in harness/checks       never        0
+
+Counted on this machine since 1 Dec 2026.
+```
+
+The rows are the plugins that `.claude/settings.json` switches on, with the skills of each that were used, then the skills in `.claude/skills/`, the two reviews Claude Code builds in, any other skill that was used, and istack's own parts. `claude plugin list` tells a plugin's version and state.
+
+Skills are counted by two hooks in `.claude/settings.json` that run `istack skill-used`: `PostToolUse` with the matcher `Skill` for the skills Claude runs, and `UserPromptExpansion` for the commands you type. The second one is written `istack skill-used || true`, because an older `istack` exits with 2 there, and Claude Code would block the command you typed. Without the hooks the table says so. The first one has `"onFailure": "block"`, so on a machine without `istack` Claude is told that nothing is counted. The skill has run by then.
 
 ## `istack merge`
 
@@ -140,7 +182,9 @@ Nothing updates by itself. A project that stays on an older version keeps workin
 |---|---|---|---|
 | `screens` | 1 | changes something under a `screens:` path | A screenshot in its body, or `No screenshots: <why>`. |
 | `review` | 2 | changes anything outside `docs/` | A `## Review` section that answers each finding: `- fixed: <what>`, `- later: <what, and where it is written down>` or `- dismissed: <what, and why>`. Or `No findings`. |
-| `fix` | 2 | has a title that starts with `fix` or `bugfix` | An `istack prove` that passed, or `No failing test: <why>`. |
+| `kind` | 3 | changes anything outside `docs/` | A line `Kind: feature` (people can do something new), `Kind: fix` (something worked wrong) or `Kind: other`. More than one can fit: `Kind: feature, fix`. |
+| `fix` | 2 | has a title that starts with `fix` or `bugfix`, or from level 3 the kind `fix` | An `istack prove` that passed, or `No failing test: <why>`. |
+| `feature` | 3 | has the kind `feature` or a title that starts with `feat` or `feature`, and changes anything outside `docs/` | A test added or changed under `tests:`, or `No test: <why>`. And `Tried: <what you did in the running app, and what you saw>`, or `Not tried: <why>`. |
 | `guards` | 2 | changes a guard, deletes a test file, ends with fewer tests, or switches off a test or a lint rule | `Guards changed: <why>`. |
 
 ## What `istack docs` checks
@@ -165,6 +209,8 @@ Problems fail the check. Warnings don't, because time passing must not block an 
 - At level 2, `.githooks/pre-commit` refuses a commit with a secret key or a `.env` file, and lets an ordinary line through. The template's hook knows the keys of more than 100 services, private keys and database addresses with a password in them, and random values whose name says `secret`, `token`, `password` or `key`. It reads text and binary files. It must print `Refused` when it does. A step of your own goes at the end of the hook.
 - `core.hooksPath` is `.githooks`, so git runs those hooks.
 - A `SessionStart` hook in `.claude/settings.json` sets `core.hooksPath`, so a fresh clone gets the hooks in its first session.
+- At level 3, when `harness/checks` has a `format:` line, `.githooks/pre-commit` formats what is staged. The `istack` on the `PATH` has to know `istack format-staged`.
+- At level 3, `.claude/settings.json` runs `istack skill-used` on `PostToolUse` (matcher `Skill`) and on `UserPromptExpansion`.
 - The deny list in `.claude/settings.json` holds these ten rules, word for word:
 
 ```
@@ -217,6 +263,14 @@ Each line is one JSON object:
 
 A reader should skip fields it doesn't know, because later versions may add some.
 
+Uses of parts and skills, which `istack parts` shows, have a file of their own, `uses.jsonl` in the same folder. Checks fill the event log in a few days, and then when something was last used would be lost. A line holds the time, the project and the part:
+
+```json
+{"time":"2027-01-10T14:30:05Z","project":"/Users/you/my-app","part":"pstack:deslop"}
+```
+
+`project` is the main checkout of the repository, so what a worktree used counts for its project and stays after the worktree is deleted. The file is locked, rotated and private the way the event log is.
+
 ## Updates never fail a passing project
 
 `harness/checks` starts with a level, such as `istack: 2`. A rule that could fail a project that passes today ships as a new level, and a project moves to it when it updates its files. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
@@ -225,8 +279,9 @@ A reader should skip fields it doesn't know, because later versions may add some
 |---|---|
 | 1 | The checks, the docs lint, the deny list, the pre-push hook and the `screens` rule. |
 | 2 | The `review`, `fix` and `guards` rules, `tests:`, the pre-commit hook, three deny rules for merges, checks that can skip, and short output. |
+| 3 | The `kind` and `feature` rules, `fix` by kind as well as by title, and two more guards in `istack doctor`: formatting at commit and the hooks that count skills. |
 
-`istack update` brings a project the files a new level needs. From level 1, write `istack: 2` in `harness/checks` afterwards, with a `tests:` line and a `guards:` line for the linter's settings. Then run `istack doctor`: it names what is still missing.
+`istack update` brings a project the files a new level needs. Write the new level in `harness/checks` afterwards. From level 1, add a `tests:` line and a `guards:` line for the linter's settings too. Then run `istack doctor`: it names what is still missing.
 
 ## Where the rules come from
 
@@ -239,7 +294,7 @@ A skill is an instruction, and Claude can skip an instruction. So the checks are
 ## Develop
 
 ```sh
-go test -race ./...
+go test -race -timeout 20m ./...
 golangci-lint run
 shellcheck install.sh internal/cli/testdata/pre-push internal/cli/testdata/pre-commit
 ```

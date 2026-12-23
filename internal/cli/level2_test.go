@@ -112,15 +112,7 @@ func newRequest(t *testing.T) *request {
 	r.commit("the work")
 	r.git("push", "--quiet", "origin", "work")
 
-	bin := t.TempDir()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(self, filepath.Join(bin, "gh")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	onPath(t, "gh")
 	t.Setenv("FAKE_GH_DIR", dir)
 	p := &request{r, dir, map[string]any{
 		"number": 7, "title": "New work", "body": ready, "state": "OPEN",

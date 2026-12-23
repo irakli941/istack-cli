@@ -45,12 +45,22 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit",
+        "matcher": "Skill",
         "hooks": [
           {
             "type": "command",
-            "command": "istack format-edited",
+            "command": "istack skill-used",
             "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "istack skill-used || true"
           }
         ]
       }

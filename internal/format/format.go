@@ -1,5 +1,5 @@
-// Package format runs the project's formatter on the file Claude Code just wrote, so the
-// format check never fails on spacing.
+// Package format runs the project's formatter on what is committed, or on the file Claude Code
+// just wrote, so the format check never fails on spacing.
 package format
 
 import (
