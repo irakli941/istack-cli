@@ -69,6 +69,20 @@ func CommonDir(ctx context.Context, dir string) (string, error) {
 	return filepath.EvalSymlinks(common)
 }
 
+// Main returns the folder of the repository's main checkout. Every worktree has the same one,
+// also after the worktree is deleted.
+func Main(ctx context.Context, dir string) (string, error) {
+	common, err := CommonDir(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	// A submodule and a bare repository have no checkout around their git folder.
+	if filepath.Base(common) != ".git" {
+		return common, nil
+	}
+	return filepath.Dir(common), nil
+}
+
 // Keep returns a folder for istack's own files inside the repository's git folder, where they
 // are never committed. Every worktree of one repository has the same one.
 func Keep(ctx context.Context, dir string, parts ...string) (string, error) {

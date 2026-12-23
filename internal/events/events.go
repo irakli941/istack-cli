@@ -71,16 +71,24 @@ func (l Log) Record(e Event) {
 	if l.Path == "" || l.Path == os.DevNull {
 		return
 	}
-	e.Time, e.Run = time.Now().UTC().Truncate(time.Second), l.Run
-	line, err := json.Marshal(e)
+	e.Time, e.Run = now(), l.Run
+	appendLine(l.Path, e)
+}
+
+func now() time.Time { return time.Now().UTC().Truncate(time.Second) }
+
+// appendLine adds v as one line of JSON to the log at path, and starts a new file when that one
+// has grown too big.
+func appendLine(path string, v any) {
+	line, err := json.Marshal(v)
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(l.Path), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return
 	}
 	// Two runs that start a new file at the same moment would each move the other's away.
-	lock, err := os.OpenFile(l.Path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return
 	}
@@ -88,10 +96,10 @@ func (l Log) Record(e Event) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return
 	}
-	if info, err := os.Stat(l.Path); err == nil && info.Size() > maxSize {
-		_ = os.Rename(l.Path, l.Path+".1")
+	if info, err := os.Stat(path); err == nil && info.Size() > maxSize {
+		_ = os.Rename(path, path+".1")
 	}
-	file, err := os.OpenFile(l.Path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}

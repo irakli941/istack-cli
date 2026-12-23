@@ -53,6 +53,26 @@
             "onFailure": "block"
           }
         ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "istack skill-used",
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "istack skill-used || true"
+          }
+        ]
       }
     ]
   }
