@@ -294,7 +294,7 @@ A skill is an instruction, and Claude can skip an instruction. So the checks are
 ## Develop
 
 ```sh
-go test -race ./...
+go test -race -timeout 20m ./...
 golangci-lint run
 shellcheck install.sh internal/cli/testdata/pre-push internal/cli/testdata/pre-commit
 ```

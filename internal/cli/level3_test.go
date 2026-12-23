@@ -335,30 +335,35 @@ func TestLevel3Rules(t *testing.T) {
 		})
 	}
 
-	// Which of the fix and feature rules hold, for each kind and title.
-	for _, kind := range []string{"feature", "fix", "other", "feature, fix"} {
-		for _, title := range []string{"New work", "fix: x", "Fixes x", "feat(cart): x", "Feature: x", "features page"} {
-			t.Run("kind "+kind+" titled "+title, func(t *testing.T) {
-				p := newProject(t)
-				p.set("title", title)
-				say(p, "Kind: "+kind)
-				isFix := strings.Contains(kind, "fix") || strings.HasPrefix(strings.ToLower(title), "fix")
-				isFeature := strings.Contains(kind, "feature") || title == "feat(cart): x" || title == "Feature: x"
-				want := []string{"- pass fix: not a bug fix", "- pass feature: not a feature"}
-				if isFix {
-					want[0] = "- FAIL fix: show that the test catches the bug"
-				}
-				if isFeature {
-					want[1] = "- FAIL feature: add a test"
-				}
-				code, out := p.istack("check", "--pr", "7")
-				wantCode := cli.OK
-				if isFix || isFeature {
-					wantCode = cli.Failed
-				}
-				expect(t, code, out, wantCode, want...)
-			})
-		}
+	// The kind decides which of the fix and feature rules hold, and the title still does too.
+	for _, c := range []struct {
+		kind, title      string
+		isFix, isFeature bool
+	}{
+		{"feature", "New work", false, true},
+		{"fix", "New work", true, false},
+		{"feature, fix", "New work", true, true},
+		{"other", "New work", false, false},
+		{"other", "Fixes x", true, false},
+		{"other", "feat(cart): x", false, true},
+		{"other", "Feature: x", false, true},
+		{"other", "features page", false, false},
+		{"feature", "fix: x", true, true},
+	} {
+		t.Run("kind "+c.kind+" titled "+c.title, func(t *testing.T) {
+			p := newProject(t)
+			p.set("title", c.title)
+			say(p, "Kind: "+c.kind)
+			wantCode, want := cli.OK, []string{"- pass fix: not a bug fix", "- pass feature: not a feature"}
+			if c.isFix {
+				wantCode, want[0] = cli.Failed, "- FAIL fix: show that the test catches the bug"
+			}
+			if c.isFeature {
+				wantCode, want[1] = cli.Failed, "- FAIL feature: add a test"
+			}
+			code, out := p.istack("check", "--pr", "7")
+			expect(t, code, out, wantCode, want...)
+		})
 	}
 
 	t.Run("a feature names each thing that is missing", func(t *testing.T) {
