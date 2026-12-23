@@ -18,10 +18,14 @@
       "Bash(git commit -an*)",
       "Bash(git commit * -an)",
       "Bash(git commit * -an -*)",
+      "Bash(git commit* -qn*)",
+      "Bash(git commit* -qan*)",
+      "Bash(git commit* -aqn*)",
       "Bash(git push --force*)",
       "Bash(git push * --force*)",
       "Bash(git push -f*)",
       "Bash(git push * -f*)",
+      "Bash(git push * +*)",
       "Bash(git push * main)",
       "Bash(git push * main *)",
       "Bash(git push *:main*)",
@@ -33,11 +37,15 @@
       "Bash(git -* commit -an*)",
       "Bash(git -* commit * -an)",
       "Bash(git -* commit * -an -*)",
+      "Bash(git -* commit* -qn*)",
+      "Bash(git -* commit* -qan*)",
+      "Bash(git -* commit* -aqn*)",
       "Bash(git -*core.hook*=*)",
       "Bash(git -* push --force*)",
       "Bash(git -* push * --force*)",
       "Bash(git -* push -f*)",
       "Bash(git -* push * -f*)",
+      "Bash(git -* push * +*)",
       "Bash(rm -rf *)",
       "Bash(rm -fr *)",
       "Bash(gh pr merge*)",
@@ -52,6 +60,20 @@
           {
             "type": "command",
             "command": "git -C \"$CLAUDE_PROJECT_DIR\" config core.hooksPath .githooks"
+          },
+          {
+            "type": "command",
+            "command": "istack unsaved || true"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "istack unsaved || true"
           }
         ]
       }

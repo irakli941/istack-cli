@@ -49,11 +49,19 @@ func TestDenyList(t *testing.T) {
 			"commit -q -nm x",
 			"commit -q -an -m x",
 			"commit -q -anm x",
+			"commit -qn",
+			"commit -qnm x",
+			"commit -qan",
+			"commit -aqnm x",
+			"commit -m x -qn",
 			"commit --no-verify -m x",
 			"push --force",
 			"push origin work --force-with-lease",
 			"push -f",
 			"push origin work -f",
+			"push origin +work",
+			"push origin +HEAD:work",
+			"push -u origin other +work",
 		} {
 			if command := git + " " + rest; !refused(t, settings.Permissions.Deny, command) {
 				t.Errorf("nothing stops %q", command)
@@ -63,9 +71,13 @@ func TestDenyList(t *testing.T) {
 			"commit -m x",
 			"commit -am x",
 			"commit --amend --no-edit",
+			"commit -qm x",
+			"commit -qam x",
+			`commit -m "Add a quick-qnorm + a sum"`,
 			`commit -m "Refuse a push to main, not to main-menu"`,
 			"push -u origin work",
 			"push origin main-menu",
+			"push origin c++",
 			"log --grep=commit -n 5",
 			"log -n 5 main",
 		} {

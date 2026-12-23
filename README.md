@@ -42,6 +42,7 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 | `istack format-staged` | [Formats the files a commit is about to hold](#formatting). The pre-commit hook calls it. |
 | `istack format-edited` | Formats the file Claude Code just wrote, for a project that calls it from a `PostToolUse` hook. |
 | `istack skill-used` | Records the skill Claude Code just used. Its [hooks](#istack-parts) call it. |
+| `istack unsaved` | [Tells Claude which of its work is only on this machine](#the-save-reminder). Its hooks call it. |
 | `istack update` | [Brings istack to its latest release](#istack-update): the program on this machine and the files of this project. |
 | `istack record <check> <reason>` | Logs something a hook refused. The pre-push hook calls it after it has refused a push to `main`. |
 | `istack version` | Prints the version. |
@@ -53,7 +54,7 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 | 2 | `istack` could not do its job: a wrong command, a wrong `harness/checks`, or a tool it needs failed. |
 | 130 | You pressed Ctrl-C. |
 
-`istack format-staged` and `istack skill-used` always exit 0, because neither may stop a commit or a command you typed.
+`istack format-staged`, `istack skill-used` and `istack unsaved` always exit 0, because none of them may stop a commit, a command you typed, or Claude when it is done.
 
 ## `harness/checks`
 
@@ -119,6 +120,7 @@ istack check      on                                           23 Dec 2026  9
 istack merge      on                                           22 Dec 2026  3
 istack prove      on                                           never        0
 formatter         off: no format: line in harness/checks       never        0
+save reminder     on                                           22 Dec 2026  2
 
 Counted on this machine since 1 Dec 2026.
 The first skill counted in this project ran on 1 Dec 2026 at 10:41. Any before that are not in the table.
@@ -130,6 +132,34 @@ The rows are the plugins that `.claude/settings.json` switches on, with the skil
 Skills are counted by two hooks in `.claude/settings.json` that run `istack skill-used`: `PostToolUse` with the matcher `Skill` for the skills Claude runs, and `UserPromptExpansion` for the commands you type. The second one is written `istack skill-used || true`, because an older `istack` exits with 2 there, and Claude Code would block the command you typed. Without the hooks the table says so. The first one has `"onFailure": "block"`, so on a machine without `istack` Claude is told that nothing is counted. The skill has run by then.
 
 So a 0 is not always proof that nobody used a skill. Two uses are not counted: one from before the hooks were in the project, also when they arrive in the middle of a session, and one where Claude follows a skill without calling it, by opening its file or running its script. Skills a subagent calls are counted.
+
+## The save reminder
+
+Work that is only on one machine is gone when that machine breaks. Two hooks in `.claude/settings.json` run `istack unsaved`:
+
+- `SessionStart` notes which files are not committed and which commits are not pushed. Those are not the session's own.
+- `Stop`, each time Claude stops, looks again. When there is something new, Claude is told what it is and saves it: a commit on a branch, and a push of that branch. Never to `main`, never by force, and without a pull request.
+
+```
+Some work of this session is only on this machine, and is lost if the machine breaks:
+- Not committed in /Users/you/my-app, on main: docs/research/prices.md
+- Not pushed: 2 new commits on cart
+```
+
+Claude is told once about each file and commit. A file that was saved and then changed again counts as new. Claude is never held back twice in a row.
+
+It covers the folder the session was started in and the worktrees Claude worked in, with the branches that were checked out there. It finds those worktrees in the session's transcript: a command that worked or wrote there, or a file that was edited there. A command that only looks, such as `git status` or `cat`, doesn't count, so the work of another session is left alone.
+
+It stays silent:
+
+- while a subagent works, and while `istack merge` or `istack prove` runs in the background
+- in plan mode
+- in a checkout that is halfway through a merge or a rebase
+- in a project without a remote
+
+"Pushed" means that a branch of a remote had the commit at the last fetch or push. In a clone made with `--single-branch`, git doesn't write down that another branch was pushed, so Claude hears of its commits once although they are safe. Files in `.gitignore` and stashes are not looked at.
+
+Both hooks are written `istack unsaved || true`, because an older `istack` exits with 2 there, and that would keep Claude from stopping. What a session knew is kept in `.git/istack/sessions` and deleted after 30 days. `istack parts` shows whether the hooks are there and how many times Claude was reminded.
 
 ## `istack merge`
 
@@ -238,7 +268,7 @@ Bash(gh api *pulls/*/merge*)
 Bash(gh api *mergePullRequest*)
 ```
 
-The template's list has more than `istack doctor` asks for: the short form `git commit -n`, the rules for `-n` and a force push once more for a command that starts with an option of git itself, such as `git -C ../app commit -n`, and a command that switches the hooks off with `-c core.hooksPath=`.
+The template's list has more than `istack doctor` asks for: the short forms `git commit -n` and `git commit -qn`, a force push written `git push origin +branch`, the rules for `-n` and a force push once more for a command that starts with an option of git itself, such as `git -C ../app commit -n`, and a command that switches the hooks off with `-c core.hooksPath=`.
 
 ## The event log
 

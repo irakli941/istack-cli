@@ -294,6 +294,14 @@ func TestParts(t *testing.T) {
 			rows(t, out, map[string]string{"formatter": c.state + " never 0"})
 		})
 	}
+	t.Run("tells whether Claude is reminded to save its work", func(t *testing.T) {
+		r := newRepo(t)
+		_, out := r.istack("parts")
+		rows(t, out, map[string]string{"save reminder": "on never 0"})
+		r.write(".claude/settings.json", strings.Replace(r.read(".claude/settings.json"), "istack unsaved", "true", 1))
+		_, out = r.istack("parts")
+		rows(t, out, map[string]string{"save reminder": `off: .claude/settings.json has no "istack unsaved" hook on SessionStart never 0`})
+	})
 	t.Run("can't do its job with settings that are not JSON", func(t *testing.T) {
 		r := newRepo(t)
 		r.write(".claude/settings.json", "{")

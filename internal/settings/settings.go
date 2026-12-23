@@ -72,3 +72,15 @@ func (s Settings) Uncounted() []string {
 	}
 	return missing
 }
+
+// Forgetful lists the hooks that are missing for Claude to be told about work it didn't save: one
+// that sees what was there before the session, one for each time Claude stops.
+func (s Settings) Forgetful() []string {
+	var missing []string
+	for _, event := range []string{"SessionStart", "Stop"} {
+		if len(s.Matchers(event, "istack unsaved")) == 0 {
+			missing = append(missing, event)
+		}
+	}
+	return missing
+}

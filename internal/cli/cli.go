@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	checks "github.com/irakli941/istack-cli/internal/check"
@@ -26,6 +27,7 @@ import (
 	"github.com/irakli941/istack-cli/internal/parts"
 	"github.com/irakli941/istack-cli/internal/prove"
 	"github.com/irakli941/istack-cli/internal/shell"
+	"github.com/irakli941/istack-cli/internal/unsaved"
 	"github.com/irakli941/istack-cli/internal/update"
 )
 
@@ -48,6 +50,7 @@ const usage = `Usage: istack <command>
   format-edited           Format the file Claude Code just wrote. For its PostToolUse hook.
   parts                   Show which parts and skills are on, and when each was last used.
   skill-used              Record the skill Claude Code just used. For its hooks.
+  unsaved                 Tell Claude which of its work is only on this machine. For its hooks.
   update                  Bring istack to its latest release: the program, and this project's files on a branch.
   record <check> <reason> Log something a hook refused. For the pre-push hook.
   version                 Print the version.
@@ -82,6 +85,7 @@ var commands = map[string]command{
 	"format-edited": noArguments("format-edited", formatEdited),
 	"format-staged": formatStaged,
 	"skill-used":    skillUsed,
+	"unsaved":       remindToSave,
 	"parts":         noArguments("parts", showParts),
 	"update":        noArguments("update", bringUp),
 	"record":        record,
@@ -257,6 +261,27 @@ func usedSkill(hook io.Reader) string {
 		return event.Command
 	}
 	return ""
+}
+
+// remindToSave answers the Claude Code hooks for the start of a session and for each time Claude
+// stops. It always exits 0 and is silent about its own problems: an exit code of 2 would keep
+// Claude from stopping.
+func remindToSave(ctx context.Context, p Process, _ []string) int {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var hook unsaved.Hook
+	if err := json.NewDecoder(p.Stdin).Decode(&hook); err != nil {
+		return OK
+	}
+	text, err := unsaved.Remind(ctx, p.startedIn(), hook)
+	if err != nil || text == "" {
+		return OK
+	}
+	p.used(ctx, p.startedIn(), parts.Reminder)
+	_ = json.NewEncoder(p.Stdout).Encode(map[string]any{
+		"hookSpecificOutput": map[string]string{"hookEventName": hook.Event, "additionalContext": text},
+	})
+	return OK
 }
 
 // used records that the project of dir used part. Outside a repository there is no project.
