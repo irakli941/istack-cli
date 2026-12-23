@@ -72,6 +72,7 @@ format: gofmt -w
 tests: *_test.go
 screens: app/routes
 guards: .golangci.yml
+after infra: terraform apply
 ```
 
 - `istack: 3` is the rules level the project was written for. See [Updates never fail a passing project](#updates-never-fail-a-passing-project).
@@ -80,8 +81,9 @@ guards: .golangci.yml
 - `tests: <path>` is where the tests are: a folder such as `test`, or a pattern such as `*_test.go`. Level 2 needs at least one.
 - `screens: <path>` is a file or folder that people see.
 - `guards: <path>` is a file that holds a rule, such as the linter's settings. `harness/checks`, `.claude/settings.json` and `.githooks/` always count as guards.
+- `after <path>: <step>` is something that has to be done by hand once a change to that file or folder is merged, such as a deploy that doesn't start by itself. `istack merge` ends with the steps the pull request asks for, and writes them into it. An `istack` older than v0.6.0 refuses this line.
 
-`tests`, `screens` and `guards` can each have more than one line. A path is a [git pathspec](https://git-scm.com/docs/gitglossary#def_pathspec).
+`tests`, `screens`, `guards` and `after` can each have more than one line. A path is a [git pathspec](https://git-scm.com/docs/gitglossary#def_pathspec).
 
 `istack merge` tests the newest `main` with the packages that are installed. When your tools don't install them by themselves, make that the first check, such as `check packages: pnpm install --frozen-lockfile`.
 
@@ -172,9 +174,11 @@ Both hooks are written `istack unsaved || true`, because an older `istack` exits
 5. runs every check, or uses the pass from the last 7 days when one covers exactly these files,
 6. pushes, waits for GitHub, and refuses when a check on GitHub failed or is still running,
 7. writes the proof into the pull request, under `## Local checks`,
-8. merges that commit and no other, with a merge commit.
+8. merges that commit and no other, with a merge commit, and names the [steps left to do by hand](#harnesschecks).
 
 If `main` moves before the last step, it starts over from step 3.
+
+Leave the checkout alone until it ends, and use another [worktree](https://git-scm.com/docs/git-worktree) for the next change. When files in it changed while the checks ran, it refuses, because what passed is not what would be merged.
 
 When it refuses, it prints `Not merged:` and what to do.
 
@@ -186,7 +190,7 @@ istack prove go test ./internal/cart -run TestEmptyCart
 
 A test that passes with and without the fix proves nothing. `istack prove` runs the command with the fix. Then it takes everything but the tests back to where the branch left `main`, runs the command again, and puts the fix back. The test has to pass the first time and fail the second. Commit the fix and its test first. For a pull request that isn't based on `main`, name its base: `istack prove --base <branch> <command>`.
 
-`istack merge` finds the proof by itself. When the test or the fix changes after that, prove it again.
+`istack merge` finds the proof by itself. When the test or the fix changes after that, prove it again. A change to a page under `docs/` doesn't count, unless the fix is only there.
 
 ## `istack update`
 
