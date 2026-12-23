@@ -237,7 +237,9 @@ Before anything is built on a spec, the `grilling` skill argues with it. A spec 
 - A spec that was past `draft` on the base branch is left alone.
 - A page elsewhere in `docs/` that newly says `Status: draft`, `grilled` or `building` has to move to `docs/specs/`.
 
-The rule sees that the skill ran and on which spec, not how good the questions were. Runs are counted on one machine. For a run in the cloud or on another computer, write where it was: `No grilling run: a cloud session, 10 Jan 2027`.
+The rule sees that the skill ran and on which spec, not how good the questions were. It says nothing about a change that has no spec.
+
+A run counts for the project whose spec it named, also when the session was started somewhere else. Runs are counted on one machine, and one from before v0.7.0 didn't note its spec. For those, and for a run in the cloud, write where or when it was: `No grilling run: a cloud session, 10 Jan 2027`.
 
 ## What `istack docs` checks
 

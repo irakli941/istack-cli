@@ -37,10 +37,10 @@ func (c change) spec() (bool, string, error) {
 		case p.path == "docs/specs/README.md":
 			// It explains the status line, and may show one.
 		case !docs.IsSpec(p.path):
-			if docs.Unbuilt(p.now) && (p.old == "" || !docs.Unbuilt(p.before)) {
+			if docs.Unbuilt(p.now) && (!docs.Unbuilt(p.before) || docs.IsSpec(p.old)) {
 				wrong = `has a spec's "Status:" line but isn't in docs/specs/. Move it there, so it is held as a spec`
 			}
-		case docs.IsSpec(p.old) && p.before != docs.Draft:
+		case docs.IsSpec(p.old) && p.before != docs.Draft && !p.rewritten:
 			// It was past draft on the base branch, so it was settled before this change.
 		case p.now == docs.Draft && len(outside) == 0:
 			// Nothing is built on it yet.
@@ -77,6 +77,7 @@ func (c change) spec() (bool, string, error) {
 type page struct {
 	path, old   string
 	before, now string
+	rewritten   bool // moved and changed so much that it may be another page
 }
 
 func (c change) changedPages() ([]page, error) {
@@ -97,6 +98,7 @@ func (c change) changedPages() ([]page, error) {
 			p.old = p.path
 		case 'R':
 			p.old, p.path = fields[1], fields[2]
+			p.rewritten = fields[0] < "R090" // git writes how alike they are, from R050 to R100.
 			fields = fields[1:]
 		}
 		fields = fields[2:]

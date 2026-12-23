@@ -234,8 +234,19 @@ func (p Process) startedIn() string {
 // always exits 0: an exit code of 2 would block the command a person typed.
 func skillUsed(ctx context.Context, p Process, _ []string) int {
 	skill, asked := usedSkill(p.Stdin)
-	if project, err := git.Main(ctx, p.startedIn()); err == nil && skill != "" {
-		p.Events.Used(project, skill, asked)
+	if skill == "" {
+		return OK
+	}
+	var specs map[string][]string
+	if grills(skill) {
+		home, _ := git.Main(ctx, p.startedIn()) // Outside a repository there is none.
+		specs = grilled(ctx, p.startedIn(), home, asked)
+	}
+	for project, named := range specs {
+		p.Events.Used(project, skill, named...)
+	}
+	if len(specs) == 0 {
+		p.used(ctx, p.startedIn(), skill)
 	}
 	return OK
 }
@@ -291,7 +302,7 @@ func remindToSave(ctx context.Context, p Process, _ []string) int {
 // used records that the project of dir used part. Outside a repository there is no project.
 func (p Process) used(ctx context.Context, dir, part string) {
 	if project, err := git.Main(ctx, dir); err == nil {
-		p.Events.Used(project, part, "")
+		p.Events.Used(project, part)
 	}
 }
 

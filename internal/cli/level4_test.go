@@ -2,11 +2,15 @@ package cli_test
 
 import (
 	"encoding/json"
+	"maps"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/irakli941/istack-cli/internal/cli"
+	"github.com/irakli941/istack-cli/internal/events"
 )
 
 const level4 = "istack: 4\ncheck lint: true\ncheck test: true\ntests: tests\n"
@@ -133,6 +137,25 @@ func TestSpecRule(t *testing.T) {
 		p.hook(p.dir, grilling("grilling", "docs/specs/idea.md"))
 		check(t, p, cli.OK, "- pass spec: grilled: "+cart)
 	})
+	t.Run("a new spec that looks like the one it replaces is new", func(t *testing.T) {
+		p := newProject(t)
+		p.git("checkout", "--quiet", "main")
+		p.write("docs/specs/old.md", spec("built")+strings.Repeat("The same rule.\n", 20)+strings.Repeat("The old way.\n", 9))
+		p.commit("long")
+		p.git("push", "--quiet", "origin", "main")
+		p.git("checkout", "--quiet", "-B", "work")
+		p.remove("docs/specs/old.md")
+		p.write(cart, spec("grilled")+strings.Repeat("The same rule.\n", 20)+strings.Repeat("A new way.\n", 9))
+		p.commit("replace")
+		check(t, p, cli.Failed, never)
+	})
+	t.Run("a draft can't leave the folder to be built on", func(t *testing.T) {
+		p := newProject(t)
+		p.write("docs/research/README.md", "# Research\n")
+		p.git("mv", "docs/specs/idea.md", "docs/research/idea.md")
+		p.commit("move")
+		check(t, p, cli.Failed, `- FAIL spec: docs/research/idea.md: has a spec's "Status:" line`)
+	})
 	t.Run("a deleted spec and the folder's README ask for nothing", func(t *testing.T) {
 		p := newProject(t)
 		p.remove("docs/specs/old.md")
@@ -240,5 +263,55 @@ func TestPartsNamesGrilledSpecs(t *testing.T) {
 	}
 	if !strings.Contains(out, "\ngrill-me") {
 		t.Errorf("no row for grill-me:\n%s", out)
+	}
+}
+
+func TestGrillingCountsForTheSpecItNamed(t *testing.T) {
+	const cart = "docs/specs/cart.md"
+	app, other := newRepo(t), newRepo(t)
+	app.write("apps/web/docs/specs/cart.md", "x")
+	app.commit("app")
+	worktree := filepath.Join(t.TempDir(), "my work")
+	app.git("worktree", "add", "--quiet", worktree, "-b", "work")
+	mine := func(specs ...string) map[string][]string { return map[string][]string{app.dir: specs} }
+	for _, c := range []struct {
+		skill, asked string
+		want         map[string][]string
+	}{
+		{"grilling", cart, mine(cart)},
+		{"grill-me", "@" + cart, mine(cart)},
+		{"skills:grilling", "./" + cart, mine(cart)},
+		{"grilling", "Grill " + app.dir + "/" + cart + ", both sides", mine(cart)},
+		{"grilling", "Grill " + worktree + "/" + cart, mine(cart)},
+		{"grilling", "/Users/me/deleted/" + cart, mine(cart)},
+		{"grilling", "the spec `" + cart + "`.", mine(cart)},
+		{"grilling", "Is it in **" + cart + "**?", mine(cart)},
+		{"grilling", "(" + cart + "#edge-cases)", mine(cart)},
+		{"grilling", "docs/specs/shop.md\n" + cart + " docs/specs/shop.md", mine("docs/specs/shop.md", cart)},
+		{"grilling", "docs/specs/კალათა.md", mine("docs/specs/კალათა.md")},
+		{"grilling", other.dir + "/" + cart, map[string][]string{other.dir: {cart}}},
+		{"grilling", other.dir + "/" + cart + " and docs/specs/shop.md", map[string][]string{other.dir: {cart}, app.dir: {"docs/specs/shop.md"}}},
+		{"grilling", "apps/web/" + cart, mine()},
+		{"grilling", "all of docs/specs/ and docs/research/cart.md", mine()},
+		{"grilling", "", mine()},
+		{"code-review", cart, mine()},
+		{"my-grilling", cart, mine()},
+	} {
+		app.log = events.Log{Path: filepath.Join(t.TempDir(), "events.jsonl")}
+		app.hook(app.dir, grilling(c.skill, c.asked))
+		uses, err := app.log.Uses()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string][]string{}
+		for _, u := range uses {
+			if u.Part != c.skill {
+				t.Errorf("%q counted as %q", c.skill, u.Part)
+			}
+			got[u.Project] = append(got[u.Project], u.Specs...)
+		}
+		if !maps.EqualFunc(got, c.want, slices.Equal) || len(uses) != len(c.want) {
+			t.Errorf("%s %q counted for %q, want %q", c.skill, c.asked, got, c.want)
+		}
 	}
 }
