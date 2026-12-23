@@ -24,7 +24,7 @@ type Template struct{ URL, Commit string }
 
 // templateCommit is the commit of the template this release brings into a project. Its hash is
 // the proof that what git fetches is what the release meant.
-const templateCommit = "89fbbfbb33ed260857bd0f274ad610322b4983ac"
+const templateCommit = "973e6ebba08d444dff2714b0b540d87016c9461a"
 
 // Released is the template of this release.
 var Released = Template{"https://github.com/irakli941/istack", templateCommit}
