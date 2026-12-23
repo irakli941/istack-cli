@@ -27,12 +27,13 @@ import (
 
 const date = "2 Jan 2006"
 
-// The parts of istack that record their own use, the formatter last.
+// The parts of istack that record their own use, in the order of the table.
 const (
 	Check     = "istack check"
 	Merge     = "istack merge"
 	Prove     = "istack prove"
 	Formatter = "formatter"
+	Reminder  = "save reminder"
 )
 
 // Claude Code has these without a plugin or a file.
@@ -88,7 +89,7 @@ func Show(ctx context.Context, root string, cfg config.Config, log events.Log, o
 		return err
 	}
 	// istack's own are set aside first, so none of them is listed as a skill.
-	own := []string{Check, Merge, Prove, Formatter}
+	own := []string{Check, Merge, Prove, Formatter, Reminder}
 	var since, firstSkill time.Time
 	uses := map[string]tally{}
 	for _, u := range recorded {
@@ -118,8 +119,13 @@ func Show(ctx context.Context, root string, cfg config.Config, log events.Log, o
 	}
 	for i, part := range own {
 		state := "on"
-		if part == Formatter {
+		switch part {
+		case Formatter:
 			state = formatter(ctx, root, cfg)
+		case Reminder:
+			if missing := s.Forgetful(); len(missing) > 0 {
+				state = fmt.Sprintf("off: %s has no \"istack unsaved\" hook on %s", settings.Path, strings.Join(missing, " and "))
+			}
 		}
 		t.row(part, state, ownUses[i])
 	}

@@ -19,7 +19,7 @@ What teams that write code with agents at scale have published, and what istack 
 ## Left out
 
 - **A second paid agent that reviews every change.** `/code-review` in Claude Code does it when asked, and the `review` rule makes sure it was asked.
-- **Checks after every answer Claude gives.** They slow every step, and [Cursor](https://cursor.com/blog/continually-improving-agent-harness) took guardrails like that out as models got better. The merge is where it counts.
+- **Checks after every answer Claude gives.** They slow every step, and [Cursor](https://cursor.com/blog/continually-improving-agent-harness) took guardrails like that out as models got better. The merge is where it counts. The [save reminder](../README.md#the-save-reminder) looks each time Claude stops, but runs no checks.
 - **Statuses sent to GitHub.** The proof in the pull request says the same, and works without GitHub Actions.
 - **A limit on the size of a pull request.** Small ones are easier to review, but no number fits every project.
 - **Updates that install themselves.** Someone may want to stay on an older version, and a new rule should arrive in a pull request that someone started.
