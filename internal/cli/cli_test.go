@@ -24,6 +24,13 @@ import (
 
 // The tests stand in for the GitHub CLI by putting this test program on PATH under its name.
 func TestMain(m *testing.M) {
+	// A project's hooks run istack and istack asks Claude Code: neither is the machine's own.
+	switch filepath.Base(os.Args[0]) {
+	case "istack":
+		os.Exit(installedIstack())
+	case "claude":
+		os.Exit(fakeClaude())
+	}
 	if filepath.Base(os.Args[0]) == "gh" {
 		if dir := os.Getenv("FAKE_RELEASE_DIR"); dir != "" {
 			os.Exit(fakeRelease(dir, os.Args[1:]))
@@ -38,6 +45,49 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
+}
+
+// installedIstack is this build, as a hook finds it on the PATH.
+func installedIstack() int {
+	dir, err := os.Getwd()
+	if err != nil {
+		return cli.Error
+	}
+	return cli.Run(context.Background(), cli.Process{
+		Args:    os.Args[1:],
+		Dir:     dir,
+		Version: "v0.0.0-test",
+		Events:  events.Default(),
+		Stdin:   os.Stdin,
+		Stdout:  os.Stdout,
+		Stderr:  os.Stderr,
+	})
+}
+
+// fakeClaude answers "claude plugin list --json" with what the test says is installed.
+func fakeClaude() int {
+	answer := os.Getenv("FAKE_CLAUDE_ANSWER")
+	if answer == "" {
+		return 1
+	}
+	fmt.Print(answer)
+	return 0
+}
+
+// onPath puts this test program on the PATH under other names.
+func onPath(t *testing.T, names ...string) {
+	t.Helper()
+	bin := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if err := os.Symlink(self, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 const (
@@ -71,6 +121,8 @@ func newRepo(t *testing.T) *repo {
 		t.Fatal(err)
 	}
 	r := &repo{t, dir, events.Log{Path: filepath.Join(t.TempDir(), "events.jsonl"), Run: "run-1"}}
+	onPath(t, "istack", "claude")
+	t.Setenv("ISTACK_EVENTS", r.log.Path)
 	r.git("init", "--quiet", "--initial-branch=main")
 	r.write("harness/checks", passing)
 	r.write(".githooks/pre-push", fixture(t, "pre-push"))

@@ -6,10 +6,10 @@ package doctor
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,13 +18,13 @@ import (
 
 	"github.com/irakli941/istack-cli/internal/events"
 	"github.com/irakli941/istack-cli/internal/git"
+	"github.com/irakli941/istack-cli/internal/settings"
 )
 
 const (
-	hooksPath    = ".githooks"
-	prePush      = ".githooks/pre-push"
-	preCommit    = ".githooks/pre-commit"
-	settingsFile = ".claude/settings.json"
+	hooksPath = ".githooks"
+	prePush   = ".githooks/pre-push"
+	preCommit = ".githooks/pre-commit"
 )
 
 type push struct {
@@ -76,17 +76,6 @@ var commits = []commit{
 	{"an ordinary line", "config.txt", "key = $STRIPE_KEY", false},
 }
 
-type settings struct {
-	Permissions struct {
-		Deny []string `json:"deny"`
-	} `json:"permissions"`
-	Hooks map[string][]struct {
-		Hooks []struct {
-			Command string `json:"command"`
-		} `json:"hooks"`
-	} `json:"hooks"`
-}
-
 // Run tries each guard of the project at root, prints what it found and logs each problem. It
 // reports whether every guard works.
 func Run(ctx context.Context, root string, level int, out io.Writer, log events.Log) bool {
@@ -101,7 +90,7 @@ func Run(ctx context.Context, root string, level int, out io.Writer, log events.
 			tried = append(tried, c.try(ctx, root))
 		}
 	}
-	tried = append(tried, hooksOn(ctx, root))
+	tried = append(tried, HooksOn(ctx, root))
 	tried = append(tried, settingsGuards(root, rules)...)
 	// A guard that was stopped has not failed.
 	if ctx.Err() != nil {
@@ -176,7 +165,8 @@ func (c commit) try(ctx context.Context, root string) error {
 	return nil
 }
 
-func hooksOn(ctx context.Context, root string) error {
+// HooksOn fails when git doesn't run the project's hooks in the checkout at root.
+func HooksOn(ctx context.Context, root string) error {
 	if path, _ := git.Output(ctx, root, "config", "--get", "core.hooksPath"); path != hooksPath {
 		return fmt.Errorf("git doesn't run the hooks in %s here. Run: git config core.hooksPath %s", hooksPath, hooksPath)
 	}
@@ -186,35 +176,23 @@ func hooksOn(ctx context.Context, root string) error {
 // settingsGuards tries the guards in the Claude Code settings: one result for each. Settings
 // that can't be read are one failed guard.
 func settingsGuards(root string, rules []denial) []error {
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(settingsFile)))
-	if err != nil {
-		return []error{fmt.Errorf("%s: can't read it, so the deny list is off", settingsFile)}
+	s, err := settings.Load(root)
+	if _, unread := errors.AsType[*fs.PathError](err); unread {
+		return []error{fmt.Errorf("%s: can't read it, so the deny list is off", settings.Path)}
 	}
-	var s settings
-	if err := json.Unmarshal(data, &s); err != nil {
-		return []error{fmt.Errorf("%s: %w", settingsFile, err)}
+	if err != nil {
+		return []error{fmt.Errorf("%s: %w", settings.Path, err)}
 	}
 	tried := []error{nil}
-	if !s.sessionSwitchesHooksOn() {
-		tried[0] = fmt.Errorf("%s: no SessionStart hook sets core.hooksPath to %s, so a new clone has no pre-push hook", settingsFile, hooksPath)
+	if len(s.Matchers("SessionStart", "core.hooksPath "+hooksPath)) == 0 {
+		tried[0] = fmt.Errorf("%s: no SessionStart hook sets core.hooksPath to %s, so a new clone has no pre-push hook", settings.Path, hooksPath)
 	}
 	for _, d := range rules {
 		var problem error
 		if !slices.Contains(s.Permissions.Deny, d.rule) {
-			problem = fmt.Errorf("%s: the deny list lacks %q, so nothing stops %s", settingsFile, d.rule, d.stops)
+			problem = fmt.Errorf("%s: the deny list lacks %q, so nothing stops %s", settings.Path, d.rule, d.stops)
 		}
 		tried = append(tried, problem)
 	}
 	return tried
-}
-
-func (s settings) sessionSwitchesHooksOn() bool {
-	for _, group := range s.Hooks["SessionStart"] {
-		for _, hook := range group.Hooks {
-			if strings.Contains(hook.Command, "core.hooksPath "+hooksPath) {
-				return true
-			}
-		}
-	}
-	return false
 }

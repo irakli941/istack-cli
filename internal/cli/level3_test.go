@@ -3,10 +3,12 @@ package cli_test
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irakli941/istack-cli/internal/cli"
 	"github.com/irakli941/istack-cli/internal/events"
@@ -110,5 +112,165 @@ func TestSkillUsed(t *testing.T) {
 		if got := r.uses(); !slices.Equal(got, want) {
 			t.Errorf("uses %q, want %q", got, want)
 		}
+	})
+}
+
+// row returns the row of the parts table for one part, with its columns one space apart.
+func row(t *testing.T, out, part string) string {
+	t.Helper()
+	for line := range strings.Lines(out) {
+		if fields := strings.Join(strings.Fields(line), " "); strings.HasPrefix(fields+" ", part+" ") {
+			return fields
+		}
+	}
+	t.Errorf("no row for %q:\n%s", part, out)
+	return ""
+}
+
+func TestParts(t *testing.T) {
+	today := time.Now().Format(dateLayout)
+	const pstack = `[{"id":"pstack@pstack-claude","version":"1.0.0","scope":"user","enabled":true}]`
+	rows := func(t *testing.T, out string, want map[string]string) {
+		t.Helper()
+		for part, rest := range want {
+			if got := row(t, out, part); got != part+" "+rest {
+				t.Errorf("row %q, want %q", got, part+" "+rest)
+			}
+		}
+	}
+	t.Run("lists each part with when it was last used and how often", func(t *testing.T) {
+		r := newRepo(t)
+		t.Setenv("FAKE_CLAUDE_ANSWER", pstack)
+		r.write(".claude/skills/ship/SKILL.md", "x")
+		r.write(".claude/skills/notes/readme.md", "not a skill")
+		for _, skill := range []string{"pstack:deslop", "pstack:deslop", "pstack:tdd", "ship", "my-own-skill"} {
+			r.hook(r.dir, ran(skill))
+		}
+		r.hook(r.dir, typed("security-review"))
+		r.istack("check")
+		code, out := r.istack("parts")
+		expect(t, code, out, cli.OK, "Counted on this machine since "+today+".\n")
+		rows(t, out, map[string]string{
+			"pstack":           "on, version 1.0.0 " + today + " 3",
+			"pstack:deslop":    today + " 2",
+			"pstack:tdd":       today + " 1",
+			"ship":             "on " + today + " 1",
+			"/code-review":     "on never 0",
+			"/security-review": "on " + today + " 1",
+			"my-own-skill":     today + " 1",
+			"istack check":     "on " + today + " 1",
+			"istack merge":     "on never 0",
+			"istack prove":     "on never 0",
+			"formatter":        "off: no format: line in harness/checks never 0",
+		})
+		if !strings.Contains(out, "\n  pstack:deslop") {
+			t.Errorf("the plugin's skills are not indented:\n%s", out)
+		}
+		for _, unwanted := range []string{"notes", "Not every skill", "\nsecurity-review"} {
+			if strings.Contains(out, unwanted) {
+				t.Errorf("output has %q:\n%s", unwanted, out)
+			}
+		}
+	})
+	t.Run("leaves out what other projects used", func(t *testing.T) {
+		r := newRepo(t)
+		other := newRepo(t)
+		r.log.Used(other.dir, "elsewhere")
+		code, out := r.istack("parts")
+		expect(t, code, out, cli.OK)
+		if strings.Contains(out, "elsewhere") {
+			t.Errorf("another project's use:\n%s", out)
+		}
+	})
+	t.Run("keeps counting uses in a worktree that is gone", func(t *testing.T) {
+		r := newRepo(t)
+		worktree := filepath.Join(t.TempDir(), "worktree")
+		r.git("worktree", "add", "--quiet", worktree, "-b", "work")
+		r.hook(worktree, ran("deslop"))
+		r.git("worktree", "remove", worktree)
+		_, out := r.istack("parts")
+		rows(t, out, map[string]string{"deslop": today + " 1"})
+	})
+	t.Run("reads the log that was rotated too", func(t *testing.T) {
+		r := newRepo(t)
+		old := filepath.Join(filepath.Dir(r.log.Path), "uses.jsonl.1")
+		if err := os.WriteFile(old, []byte(`{"time":"2026-01-02T12:00:00Z","project":"`+r.dir+`","part":"deslop"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, out := r.istack("parts")
+		expect(t, code, out, cli.OK, "since 2 Jan 2026.")
+		rows(t, out, map[string]string{"deslop": "2 Jan 2026 1"})
+	})
+	t.Run("says nothing is counted yet", func(t *testing.T) {
+		code, out := newRepo(t).istack("parts")
+		expect(t, code, out, cli.OK, "Nothing is counted on this machine yet.")
+	})
+	t.Run("says when no hook counts skills", func(t *testing.T) {
+		r := newRepo(t)
+		r.write(".claude/settings.json", "{}")
+		code, out := r.istack("parts")
+		expect(t, code, out, cli.OK, `has no "istack skill-used" hook on PostToolUse (matcher Skill) and UserPromptExpansion.`)
+	})
+	here := func(r *repo, entries string) string {
+		return strings.ReplaceAll(entries, "HERE", r.dir)
+	}
+	states := map[string]struct{ installed, state string }{
+		"no claude to ask":                 {"", "on, version unknown"},
+		"an answer it can't read":          {`{"plugins":[]}`, "on, version unknown"},
+		"a plugin nobody installed":        {"[]", "off: not installed on this machine"},
+		"one installed for another folder": {`[{"id":"pstack@pstack-claude","version":"1.0.0","enabled":true,"projectPath":"/elsewhere"}]`, "off: not installed on this machine"},
+		"a disabled plugin":                {`[{"id":"pstack@pstack-claude","version":"1.0.0","enabled":false}]`, "off: disabled"},
+		"two versions": {`[{"id":"pstack@pstack-claude","version":"1.0.0","enabled":true},
+			{"id":"pstack@pstack-claude","version":"0.9.0","enabled":true,"projectPath":"HERE"}]`, "on, versions 0.9.0 and 1.0.0"},
+	}
+	for name, c := range states {
+		t.Run("tells the state of "+name, func(t *testing.T) {
+			r := newRepo(t)
+			t.Setenv("FAKE_CLAUDE_ANSWER", here(r, c.installed))
+			code, out := r.istack("parts")
+			expect(t, code, out, cli.OK)
+			rows(t, out, map[string]string{"pstack": c.state + " never 0"})
+		})
+	}
+	t.Run("works on a machine without claude", func(t *testing.T) {
+		r := newRepo(t)
+		git, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin := t.TempDir()
+		if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin)
+		code, out := r.istack("parts")
+		expect(t, code, out, cli.OK)
+		rows(t, out, map[string]string{"pstack": "on, version unknown never 0"})
+	})
+	formatters := map[string]struct {
+		line, hooks, state string
+	}{
+		"ready":                   {"format: true", ".githooks", "on"},
+		"not chosen":              {"format: {{FORMAT}}", ".githooks", "off: the format: line is still a blank"},
+		"in hooks git never runs": {"format: true", "elsewhere", "off: git doesn't run the hooks in .githooks here"},
+	}
+	for name, c := range formatters {
+		t.Run("tells the state of a formatter "+name, func(t *testing.T) {
+			r := newRepo(t)
+			r.write("harness/checks", passing+c.line+"\n")
+			r.git("config", "core.hooksPath", c.hooks)
+			_, out := r.istack("parts")
+			rows(t, out, map[string]string{"formatter": c.state + " never 0"})
+		})
+	}
+	t.Run("can't do its job with settings that are not JSON", func(t *testing.T) {
+		r := newRepo(t)
+		r.write(".claude/settings.json", "{")
+		code, out := r.istack("parts")
+		expect(t, code, out, cli.Error, "istack: .claude/settings.json: ")
+	})
+	t.Run("takes no arguments", func(t *testing.T) {
+		code, out := newRepo(t).istack("parts", "--all")
+		expect(t, code, out, cli.Error, "istack: parts takes no arguments")
 	})
 }

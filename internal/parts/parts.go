@@ -1,0 +1,256 @@
+// Package parts shows which parts of istack and which skills a project has, and when each was
+// last used, so that one nobody uses can be seen.
+package parts
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/irakli941/istack-cli/internal/config"
+	"github.com/irakli941/istack-cli/internal/doctor"
+	"github.com/irakli941/istack-cli/internal/events"
+	"github.com/irakli941/istack-cli/internal/git"
+	"github.com/irakli941/istack-cli/internal/settings"
+)
+
+const date = "2 Jan 2006"
+
+// The parts of istack that record their own use, the formatter last.
+const (
+	Check     = "istack check"
+	Merge     = "istack merge"
+	Prove     = "istack prove"
+	Formatter = "formatter"
+)
+
+// Claude Code has these without a plugin or a file.
+var builtIn = []string{"code-review", "security-review"}
+
+type tally struct {
+	last  time.Time
+	times int
+}
+
+func (t tally) plus(other tally) tally {
+	if other.last.After(t.last) {
+		t.last = other.last
+	}
+	t.times += other.times
+	return t
+}
+
+// table is the rows as they are written, and the uses no row has shown yet.
+type table struct {
+	out  io.Writer
+	uses map[string]tally
+}
+
+func (t table) row(name, state string, used tally) {
+	last := "never"
+	if used.times > 0 {
+		last = used.last.Local().Format(date)
+	}
+	fmt.Fprintf(t.out, "%s\t%s\t%s\t%d\n", name, state, last, used.times)
+}
+
+// take returns the uses of one part and leaves them out of what comes after.
+func (t table) take(part string) tally {
+	used := t.uses[part]
+	delete(t.uses, part)
+	return used
+}
+
+// Show prints the table for the project at root.
+func Show(ctx context.Context, root string, cfg config.Config, log events.Log, out io.Writer) error {
+	project, err := git.Main(ctx, root)
+	if err != nil {
+		return err
+	}
+	// A project without settings has no plugins and no hooks.
+	s, err := settings.Load(root)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s: %w", settings.Path, err)
+	}
+	recorded, err := log.Uses()
+	if err != nil {
+		return err
+	}
+	var since time.Time
+	uses := map[string]tally{}
+	for _, u := range recorded {
+		if since.IsZero() || u.Time.Before(since) {
+			since = u.Time
+		}
+		if u.Project == project {
+			uses[u.Part] = uses[u.Part].plus(tally{u.Time, 1})
+		}
+	}
+
+	columns := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	t := table{columns, uses}
+	fmt.Fprintln(columns, "PART\tSTATE\tLAST USED\tTIMES")
+	// istack's own are set aside first, so none of them is listed as a skill.
+	own := []string{Check, Merge, Prove, Formatter}
+	ownUses := make([]tally, len(own))
+	for i, part := range own {
+		ownUses[i] = t.take(part)
+	}
+	t.plugins(ctx, s, root, project)
+	t.skills(root)
+	for _, part := range slices.Sorted(maps.Keys(t.uses)) {
+		t.row(part, "", t.take(part))
+	}
+	for i, part := range own {
+		state := "on"
+		if part == Formatter {
+			state = formatter(ctx, root, cfg)
+		}
+		t.row(part, state, ownUses[i])
+	}
+	if err := columns.Flush(); err != nil {
+		return err
+	}
+
+	if missing := s.Uncounted(); len(missing) > 0 {
+		fmt.Fprintf(out, "\nNot every skill is counted: %s has no \"istack skill-used\" hook on %s.\n", settings.Path, strings.Join(missing, " and "))
+	}
+	if since.IsZero() {
+		fmt.Fprintln(out, "\nNothing is counted on this machine yet.")
+		return nil
+	}
+	fmt.Fprintf(out, "\nCounted on this machine since %s.\n", since.Local().Format(date))
+	return nil
+}
+
+// plugins writes a row for each plugin the settings switch on, and under it the skills of that
+// plugin that were used.
+func (t table) plugins(ctx context.Context, s settings.Settings, root, project string) {
+	var ids []string
+	for id, on := range s.Plugins {
+		if on == true {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	slices.Sort(ids)
+	installed, known := installedPlugins(ctx, root)
+	for _, id := range ids {
+		name, _, _ := strings.Cut(id, "@")
+		var skills []string
+		var all tally
+		for _, part := range slices.Sorted(maps.Keys(t.uses)) {
+			if strings.HasPrefix(part, name+":") {
+				skills = append(skills, part)
+				all = all.plus(t.uses[part])
+			}
+		}
+		state := "on, version unknown"
+		if known {
+			state = pluginState(id, installed, root, project)
+		}
+		t.row(name, state, all.plus(t.take(name)))
+		for _, part := range skills {
+			t.row("  "+part, "", t.take(part))
+		}
+	}
+}
+
+type plugin struct {
+	ID          string `json:"id"`
+	Version     string `json:"version"`
+	ProjectPath string `json:"projectPath"` // empty when it is installed for every project
+	Enabled     bool   `json:"enabled"`
+}
+
+// installedPlugins asks Claude Code what this machine has. It reports false when it can't tell.
+func installedPlugins(ctx context.Context, root string) ([]plugin, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "claude", "plugin", "list", "--json")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, false
+	}
+	var plugins []plugin
+	return plugins, json.Unmarshal(out, &plugins) == nil
+}
+
+func pluginState(id string, installed []plugin, root, project string) string {
+	found := false
+	var versions []string
+	for _, p := range installed {
+		if p.ID != id || p.ProjectPath != "" && !sameFolder(p.ProjectPath, root) && !sameFolder(p.ProjectPath, project) {
+			continue
+		}
+		found = true
+		if p.Enabled {
+			versions = append(versions, p.Version)
+		}
+	}
+	slices.Sort(versions)
+	versions = slices.Compact(versions)
+	switch {
+	case !found:
+		return "off: not installed on this machine"
+	case len(versions) == 0:
+		return "off: disabled"
+	case len(versions) == 1:
+		return "on, version " + versions[0]
+	}
+	// Which one a session loads is not certain.
+	return "on, versions " + strings.Join(versions, " and ")
+}
+
+func sameFolder(a, b string) bool {
+	first, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(b)
+	return err == nil && os.SameFile(first, second)
+}
+
+// skills writes a row for each skill the project carries and each one Claude Code builds in.
+func (t table) skills(root string) {
+	folder := filepath.Join(root, ".claude", "skills")
+	entries, _ := os.ReadDir(folder) // A project may have none.
+	var own []string
+	for _, e := range entries {
+		if _, err := os.Stat(filepath.Join(folder, e.Name(), "SKILL.md")); err == nil {
+			own = append(own, e.Name())
+			t.row(e.Name(), "on", t.take(e.Name()))
+		}
+	}
+	for _, name := range builtIn {
+		if !slices.Contains(own, name) {
+			t.row("/"+name, "on", t.take(name))
+		}
+	}
+}
+
+func formatter(ctx context.Context, root string, cfg config.Config) string {
+	switch {
+	case cfg.Format == "":
+		return "off: no format: line in " + config.Path
+	case len(config.Blanks(cfg.Format)) > 0:
+		return "off: the format: line is still a blank"
+	case doctor.HooksOn(ctx, root) != nil:
+		return "off: git doesn't run the hooks in .githooks here"
+	}
+	return "on"
+}
