@@ -601,6 +601,14 @@ func TestFormatStaged(t *testing.T) {
 			t.Errorf("committed %q", got)
 		}
 	})
+	t.Run("says when harness/checks can't be read", func(t *testing.T) {
+		r := formatting(t)
+		r.write("harness/checks", "istack: 99\n")
+		r.git("add", "--all")
+		if said := r.say(r.dir, "commit", "--quiet", "--message", "x"); !strings.Contains(said, "nothing was formatted: ") {
+			t.Errorf("said %s", said)
+		}
+	})
 	t.Run("the formatter gets the locale the person has, not the hook's own", func(t *testing.T) {
 		for _, locale := range []string{"", "en_US.UTF-8"} {
 			t.Setenv("LC_ALL", locale)

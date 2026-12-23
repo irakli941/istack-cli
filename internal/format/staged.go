@@ -31,8 +31,15 @@ func Staged(ctx context.Context, dir string, out io.Writer) bool {
 	if err != nil {
 		return false
 	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(config.Path))); err != nil {
+		return false
+	}
 	cfg, err := config.Load(root)
-	if err != nil || cfg.Format == "" || len(config.Blanks(cfg.Format)) > 0 {
+	if err != nil {
+		fmt.Fprintf(out, "istack: nothing was formatted: %v\n", err)
+		return false
+	}
+	if cfg.Format == "" || len(config.Blanks(cfg.Format)) > 0 {
 		return false
 	}
 	// "git commit <file>" commits from a second index, and keeps the first one as it was. A file
