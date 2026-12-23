@@ -126,11 +126,17 @@ func Run(ctx context.Context, root string, cfg config.Config, base, command stri
 	if err != nil {
 		return false, err
 	}
-	change, err := fingerprint(ctx, root, before+"..HEAD", all)
+	// What docs/ says is no part of the proof, so writing the decision down later doesn't undo it.
+	proven := slices.DeleteFunc(slices.Clone(fix), func(file string) bool { return strings.HasPrefix(file, "docs/") })
+	if len(proven) == 0 {
+		proven = fix
+	}
+	proven = append(proven, tests...)
+	change, err := fingerprint(ctx, root, before+"..HEAD", proven)
 	if err != nil {
 		return false, err
 	}
-	data, err := json.Marshal(proof{command, all, change})
+	data, err := json.Marshal(proof{command, proven, change})
 	if err != nil {
 		return false, err
 	}

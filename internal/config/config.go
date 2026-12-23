@@ -21,12 +21,18 @@ const Path = "harness/checks"
 // only ever ships as a new level, so updating istack never turns a project red.
 const maxLevel = 3
 
-const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>", "screens: <path>", "tests: <path>" or "guards: <path>"`
+const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>", "screens: <path>", "tests: <path>", "guards: <path>" or "after <path>: <step>". A newer istack may know more lines: istack update`
 
 // Check is one command a merge needs to pass.
 type Check struct {
 	Name    string
 	Command string
+}
+
+// After is a step someone does by hand once a change to Path is merged, such as a deploy.
+type After struct {
+	Path string
+	Step string
 }
 
 // Config is harness/checks, parsed.
@@ -37,6 +43,7 @@ type Config struct {
 	Screens []string // files people see
 	Tests   []string // test files, as git pathspecs
 	Guards  []string // files that hold a rule, such as the linter's settings
+	After   []After
 }
 
 var blank = regexp.MustCompile(`\{\{[A-Z_]+\}\}`)
@@ -116,6 +123,8 @@ func (c *Config) add(line string) error {
 			return fmt.Errorf("a second check named %q", name)
 		}
 		c.Checks = append(c.Checks, Check{Name: name, Command: value})
+	case len(words) > 1 && words[0] == "after":
+		c.After = append(c.After, After{Path: strings.Join(words[1:], " "), Step: value})
 	default:
 		return errors.New(expected)
 	}

@@ -21,6 +21,7 @@ screens: app/components
 tests: *_test.go
 tests: e2e
 guards: .golangci.yml
+after app.toml: npm run deploy: production
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -36,6 +37,7 @@ guards: .golangci.yml
 		Screens: []string{"app/routes", "app/components"},
 		Tests:   []string{"*_test.go", "e2e"},
 		Guards:  []string{".golangci.yml"},
+		After:   []config.After{{Path: "app.toml", Step: "npm run deploy: production"}},
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("got %+v, want %+v", cfg, want)
@@ -52,6 +54,7 @@ func TestParseRefuses(t *testing.T) {
 		{"a line that is none of the four kinds", "istack: 1\nnonsense\n", "line 2: expected"},
 		{"a check without a command", "istack: 1\ncheck lint:\n", "line 2: expected"},
 		{"a check without a name", "istack: 1\ncheck: true\n", "line 2: expected"},
+		{"a step without its file", "istack: 1\nafter: npm run deploy\n", "line 2: expected"},
 		{"a word that only starts like check", "istack: 1\nchecks lint: true\n", "line 2: expected"},
 		{"the same check twice", "istack: 1\ncheck lint: a\ncheck lint: b\n", `line 3: a second check named "lint"`},
 		{"two formatters", "istack: 1\nformat: a\nformat: b\n", `line 3: a second "format:" line`},

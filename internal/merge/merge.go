@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -93,7 +94,36 @@ func try(ctx context.Context, o check.Options, request pull.Request) (merged boo
 	if !onTop || err != nil {
 		return false, err
 	}
+	// Last, so it is also the last thing the merge prints.
+	steps, err := byHand(ctx, o.Root, cfg.After)
+	if err != nil {
+		return false, err
+	}
+	lines = append(lines, steps...)
 	return land(ctx, o, request, strings.Join(lines, "\n"))
+}
+
+// byHand lists what is left to do by hand once this branch is merged into the base that was just
+// fetched: each step once, with the files that ask for it.
+func byHand(ctx context.Context, root string, after []config.After) ([]string, error) {
+	var steps []string
+	files := map[string][]string{}
+	for _, a := range after {
+		out, err := git.Output(ctx, root, "diff", "--name-only", "-z", "--no-renames", "FETCH_HEAD...HEAD", "--", a.Path)
+		if err != nil {
+			return nil, err
+		}
+		changed := git.Paths(out)
+		if len(changed) > 0 && files[a.Step] == nil {
+			steps = append(steps, a.Step)
+		}
+		files[a.Step] = append(files[a.Step], changed...)
+	}
+	for i, step := range steps {
+		changed := slices.Compact(slices.Sorted(slices.Values(files[step])))
+		steps[i] = fmt.Sprintf("- still to do by hand: %s (changed: %s)", step, strings.Join(changed, ", "))
+	}
+	return steps, nil
 }
 
 // onNewest reports whether this branch holds everything the base has on GitHub right now.
@@ -198,7 +228,7 @@ func checked(ctx context.Context, cfg config.Config, o check.Options) (summary s
 		return "", err
 	}
 	if summary == "" {
-		return "", refuse("the checks passed but changed files in the checkout, so what passed is not what would be merged. See: git status")
+		return "", refuse("the checks passed but changed files in the checkout, so what passed is not what would be merged. See: git status. While a merge runs, work in another worktree")
 	}
 	return summary, nil
 }
