@@ -1,3 +1,5 @@
+# The only workflow here. The tests run on the owner's Mac, before a tag. Building runs on GitHub
+# because "istack update" installs only what this workflow built and signed.
 name: release
 on:
   push:
@@ -25,7 +27,6 @@ jobs:
           newest=$(git ls-remote https://github.com/irakli941/istack refs/heads/main | cut -f 1)
           echo "carried: $carried, newest: $newest"
           test -n "$newest" && test "$carried" = "$newest"
-      - run: go test ./...
       - name: Build
         run: |
           for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do

@@ -254,5 +254,12 @@ func settingsGuards(root string, level int, rules []denial) []error {
 		}
 		tried = append(tried, problem)
 	}
+	if level >= 5 {
+		var problem error
+		if len(s.Matchers("UserPromptSubmit", "istack one-task")) == 0 {
+			problem = fmt.Errorf(`%s: no "istack one-task" hook on UserPromptSubmit, so Claude isn't told when a new task needs a fresh session`, settings.Path)
+		}
+		tried = append(tried, problem)
+	}
 	return tried
 }

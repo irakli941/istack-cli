@@ -23,6 +23,7 @@ import (
 	"github.com/irakli941/istack-cli/internal/config"
 	"github.com/irakli941/istack-cli/internal/git"
 	"github.com/irakli941/istack-cli/internal/pull"
+	"github.com/irakli941/istack-cli/internal/session"
 )
 
 const (
@@ -77,7 +78,7 @@ func try(ctx context.Context, o check.Options, request pull.Request) (merged boo
 	if err != nil {
 		return false, err
 	}
-	verdicts, err := pull.Rules(ctx, o.Root, cfg, request, o.Events)
+	verdicts, err := pull.Rules(ctx, o.Root, cfg, request, o.Events, o.Session)
 	if err != nil {
 		return false, err
 	}
@@ -101,9 +102,35 @@ func try(ctx context.Context, o check.Options, request pull.Request) (merged boo
 	if !onTop || err != nil {
 		return false, err
 	}
+	finished, err := finishes(ctx, o, cfg)
+	if err != nil {
+		return false, err
+	}
 	// Last, so it is also the last thing the merge prints.
 	lines = append(lines, steps...)
-	return land(ctx, o, request, strings.Join(lines, "\n"))
+	if merged, err = land(ctx, o, request, strings.Join(lines, "\n")); !merged || err != nil || !finished {
+		return merged, err
+	}
+	fmt.Fprintln(o.Stdout, "\nThis session's task is merged. Say so to the person, and leave the next task to a fresh session (one task per session)")
+	// The merge is done, whatever becomes of the note about it.
+	if err := session.Record(ctx, o.Root, o.Session, o.PR); err != nil {
+		fmt.Fprintf(o.Stderr, "could not note that this session finished a task: %v\n", err)
+	}
+	return true, nil
+}
+
+// finishes reports whether merging this branch finishes the task of a Claude Code session. Pages
+// and light changes are no task of their own.
+func finishes(ctx context.Context, o check.Options, cfg config.Config) (bool, error) {
+	if cfg.Level < 5 || o.Session == "" {
+		return false, nil
+	}
+	light, err := pull.Light(ctx, o.Root, cfg, "FETCH_HEAD")
+	if err != nil || light != "" {
+		return false, err
+	}
+	outside, err := git.Output(ctx, o.Root, "diff", "--name-only", "FETCH_HEAD...HEAD", "--", ".", ":(exclude)docs")
+	return outside != "", err
 }
 
 // byHand lists what is left to do by hand once this branch is merged into the base that was just

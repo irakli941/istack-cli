@@ -26,6 +26,7 @@ import (
 	"github.com/irakli941/istack-cli/internal/merge"
 	"github.com/irakli941/istack-cli/internal/parts"
 	"github.com/irakli941/istack-cli/internal/prove"
+	"github.com/irakli941/istack-cli/internal/session"
 	"github.com/irakli941/istack-cli/internal/shell"
 	"github.com/irakli941/istack-cli/internal/unsaved"
 	"github.com/irakli941/istack-cli/internal/update"
@@ -43,7 +44,7 @@ const usage = `Usage: istack <command>
 
   check [--pr <number>]   Run every check a merge needs, and hold the pull request to its rules.
   merge <number>          Merge a pull request: only the files that passed every check, on the newest main.
-  prove <command>         Show that a bug fix's test fails without the fix and passes with it.
+  prove <command>         Show that a bug fix's test passes with the fix and fails on its own check without it.
   docs                    Find broken links, orphan pages, stale pages and status contradictions in docs/.
   doctor                  Prove this project's guards still work: the git hooks and the deny list.
   format-staged           Format the files a commit is about to hold. For the pre-commit hook.
@@ -51,6 +52,7 @@ const usage = `Usage: istack <command>
   parts                   Show which parts and skills are on, and when each was last used.
   skill-used              Record the skill Claude Code just used. For its hooks.
   unsaved                 Tell Claude which of its work is only on this machine. For its hooks.
+  one-task                Tell Claude when its session already finished a task. For its hook.
   update                  Bring istack to its latest release: the program, and this project's files on a branch.
   record <check> <reason> Log something a hook refused. For the pre-push hook.
   version                 Print the version.
@@ -63,6 +65,7 @@ type Process struct {
 	Args    []string // without the program's name
 	Dir     string
 	Project string // where Claude Code was started; empty outside its hooks
+	Session string // the Claude Code session this runs in; empty outside one
 	Version string
 	Events  events.Log
 	Program string // the file that is running, empty when the system doesn't say
@@ -86,6 +89,7 @@ var commands = map[string]command{
 	"format-staged": formatStaged,
 	"skill-used":    skillUsed,
 	"unsaved":       remindToSave,
+	"one-task":      noArguments("one-task", remindOneTask),
 	"parts":         noArguments("parts", showParts),
 	"update":        noArguments("update", bringUp),
 	"record":        record,
@@ -130,7 +134,7 @@ func check(ctx context.Context, p Process, args []string) int {
 	}
 	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
 		p.used(ctx, root, parts.Check)
-		return checks.Run(ctx, cfg, checks.Options{Root: root, PR: *pr, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events})
+		return checks.Run(ctx, cfg, checks.Options{Root: root, PR: *pr, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events, Session: p.Session})
 	})
 }
 
@@ -145,7 +149,7 @@ func mergeRequest(ctx context.Context, p Process, args []string) int {
 	return p.inProject(ctx, func(root string, _ config.Config) (bool, error) {
 		p.used(ctx, root, parts.Merge)
 		result := events.Event{Project: root, Command: "merge", Check: "merge", Result: events.Pass}
-		err := merge.Run(ctx, checks.Options{Root: root, PR: number, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events})
+		err := merge.Run(ctx, checks.Options{Root: root, PR: number, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events, Session: p.Session})
 		if refused, ok := errors.AsType[merge.RefusedError](err); ok {
 			result.Result, result.Reason = events.Fail, refused.Why
 			fmt.Fprintf(p.Stdout, "\nNot merged: %s\n", refused.Why)
@@ -159,9 +163,10 @@ func mergeRequest(ctx context.Context, p Process, args []string) int {
 }
 
 func proveFix(ctx context.Context, p Process, args []string) int {
-	base := "main"
-	if len(args) > 1 && args[0] == "--base" {
-		base, args = args[1], args[2:]
+	trial := prove.Trial{Base: "main"}
+	options := map[string]*string{"--base": &trial.Base, "--since": &trial.Since, "--failure": &trial.Failure}
+	for len(args) > 1 && options[args[0]] != nil {
+		*options[args[0]], args = args[1], args[2:]
 	}
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
@@ -179,11 +184,12 @@ func proveFix(ctx context.Context, p Process, args []string) int {
 		command = strings.Join(quoted, " ")
 	}
 	if strings.TrimSpace(command) == "" {
-		return p.fail(errors.New("usage: istack prove [--base <branch>] <command that runs the test>"))
+		return p.fail(errors.New("usage: istack prove [--base <branch>] [--since <commit>] [--failure <text>] <command that runs the test>"))
 	}
 	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
 		p.used(ctx, root, parts.Prove)
-		return prove.Run(ctx, root, cfg, base, command, p.Stdout)
+		trial.Command = command
+		return prove.Run(ctx, root, cfg, trial, p.Stdout)
 	})
 }
 
@@ -293,6 +299,26 @@ func remindToSave(ctx context.Context, p Process, _ []string) int {
 		return OK
 	}
 	p.used(ctx, p.startedIn(), parts.Reminder)
+	_ = json.NewEncoder(p.Stdout).Encode(map[string]any{
+		"hookSpecificOutput": map[string]string{"hookEventName": hook.Event, "additionalContext": text},
+	})
+	return OK
+}
+
+// remindOneTask answers the hook for what a person writes. Like the save reminder it exits 0 and is
+// silent about its own problems: an exit code of 2 would throw away what the person wrote.
+func remindOneTask(ctx context.Context, p Process) int {
+	var hook struct {
+		Event   string `json:"hook_event_name"`
+		Session string `json:"session_id"`
+	}
+	if err := json.NewDecoder(p.Stdin).Decode(&hook); err != nil || hook.Event != "UserPromptSubmit" {
+		return OK
+	}
+	text, err := session.Remind(ctx, p.startedIn(), hook.Session)
+	if err != nil || text == "" {
+		return OK
+	}
 	_ = json.NewEncoder(p.Stdout).Encode(map[string]any{
 		"hookSpecificOutput": map[string]string{"hookEventName": hook.Event, "additionalContext": text},
 	})

@@ -567,8 +567,8 @@ func TestProve(t *testing.T) {
 	t.Run("proves a test that fails without the fix, and the merge accepts it", func(t *testing.T) {
 		p := fixed(t)
 		head := p.git("rev-parse", "HEAD")
-		code, out := p.istack("prove", test)
-		expect(t, code, out, cli.OK, "> with the fix: "+test, "> without the fix: "+test+"\nbug\n", "proved: it fails without the fix and passes with it")
+		code, out := p.istack("prove", "--failure", "bug", test)
+		expect(t, code, out, cli.OK, "> with the fix: "+test, "> without the fix: "+test+"\nbug\n", "proved: it passes with the fix, and without it it prints: bug\n")
 		if p.git("status", "--porcelain") != "" || p.git("rev-parse", "HEAD") != head || p.read("src/code.txt") != "good\n" {
 			t.Error("the checkout is not as it was")
 		}
@@ -582,7 +582,7 @@ func TestProve(t *testing.T) {
 		p := fixed(t)
 		p.write("docs/log.md", "a decision\n")
 		p.push("write the decision down")
-		p.istack("prove", test)
+		p.istack("prove", "--failure", "bug", test)
 		p.write("docs/log.md", "the decision, in better words\n")
 		p.push("better words")
 		p.set("body", ready+"Guards changed: no linter in this one\n")
@@ -597,7 +597,7 @@ func TestProve(t *testing.T) {
 		p.commit("fix the price")
 		p.git("push", "--quiet", "--force", "origin", "work")
 		p.set("title", "fix: the price")
-		code, out := p.istack("prove", test)
+		code, out := p.istack("prove", "--failure", "bug", test)
 		expect(t, code, out, cli.OK, "proved")
 		p.write("docs/price.md", "another\n")
 		p.push("another price")
@@ -608,7 +608,7 @@ func TestProve(t *testing.T) {
 		p := fixed(t)
 		p.write("docs/site/app.js", "good\n")
 		p.push("the site too")
-		p.istack("prove", test)
+		p.istack("prove", "--failure", "bug", test)
 		p.write("docs/site/app.js", "another\n")
 		p.push("another site")
 		code, out := p.istack("check", "--pr", "7")
@@ -616,7 +616,7 @@ func TestProve(t *testing.T) {
 	})
 	t.Run("asks again when the test changed after the proof", func(t *testing.T) {
 		p := fixed(t)
-		p.istack("prove", test)
+		p.istack("prove", "--failure", "bug", test)
 		p.write("tests/bug.sh", "true\n")
 		p.push("a test that catches nothing")
 		code, out := p.istack("check", "--pr", "7")
@@ -635,7 +635,7 @@ func TestProve(t *testing.T) {
 		p.write("tests/bug.sh", "if grep bug src/long.txt; then exit 1; fi\n")
 		p.push("fix the bug")
 		p.set("title", "fix: the bug")
-		p.istack("prove", test)
+		p.istack("prove", "--failure", "bug", test)
 		p.git("checkout", "--quiet", "main")
 		p.write("src/long.txt", long+"the end\n")
 		p.commit("another line")
@@ -652,30 +652,30 @@ func TestProve(t *testing.T) {
 		p.push("fix what the parent added")
 		p.set("title", "fix: the bug")
 		p.set("baseRefName", "parent")
-		p.istack("prove", "! grep bug src/code.txt")
+		p.istack("prove", "--failure", "grep", "! grep bug src/code.txt")
 		code, out := p.istack("check", "--pr", "7")
 		expect(t, code, out, cli.Failed, "istack prove --base parent <command that runs it>")
-		code, out = p.istack("prove", "--base", "parent", test)
+		code, out = p.istack("prove", "--base", "parent", "--failure", "new", test)
 		expect(t, code, out, cli.OK, "proved")
 		code, out = p.istack("check", "--pr", "7")
 		expect(t, code, out, cli.OK, "- pass fix")
 	})
 	t.Run("refuses a test that passes without the fix", func(t *testing.T) {
 		p := fixed(t)
-		code, out := p.istack("prove", "true")
+		code, out := p.istack("prove", "--failure", "bug", "true")
 		expect(t, code, out, cli.Failed, "not proved: the test passes without the fix")
 		code, out = p.istack("check", "--pr", "7")
 		expect(t, code, out, cli.Failed, "- FAIL fix")
 	})
 	t.Run("refuses a test that fails with the fix", func(t *testing.T) {
-		code, out := fixed(t).istack("prove", "false")
+		code, out := fixed(t).istack("prove", "--failure", "bug", "false")
 		expect(t, code, out, cli.Failed, "not proved: the test fails with the fix too")
 	})
 	t.Run("keeps the quotes of a command given in words", func(t *testing.T) {
 		p := fixed(t)
 		p.write("tests/a b.sh", p.read("tests/bug.sh"))
 		p.push("a name with a space")
-		code, out := p.istack("prove", "--", "sh", "tests/a b.sh")
+		code, out := p.istack("prove", "--failure", "bug", "--", "sh", "tests/a b.sh")
 		expect(t, code, out, cli.OK, "> with the fix: sh 'tests/a b.sh'\n", "proved")
 	})
 	t.Run("puts the fix back after Ctrl-C", func(t *testing.T) {
@@ -687,7 +687,7 @@ func TestProve(t *testing.T) {
 			}
 			cancel()
 		}()
-		code, out := run(ctx, p.dir, "", "prove", "if grep bug src/code.txt; then exec sleep 30; fi")
+		code, out := run(ctx, p.dir, "", "prove", "--failure", "bug", "if grep bug src/code.txt; then exec sleep 30; fi")
 		expect(t, code, out, cli.Interrupted)
 		if p.git("status", "--porcelain") != "" || p.read("src/code.txt") != "good\n" {
 			t.Error("the fix is not back")
@@ -701,7 +701,7 @@ func TestProve(t *testing.T) {
 	t.Run("needs the work committed", func(t *testing.T) {
 		p := fixed(t)
 		p.write("src/code.txt", "half done\n")
-		code, out := p.istack("prove", test)
+		code, out := p.istack("prove", "--failure", "bug", test)
 		expect(t, code, out, cli.Error, "these files are not committed")
 		if p.read("src/code.txt") != "half done\n" {
 			t.Error("the work is gone")
@@ -709,7 +709,7 @@ func TestProve(t *testing.T) {
 	})
 	t.Run("needs a command", func(t *testing.T) {
 		code, out := newRepo(t).istack("prove", "--")
-		expect(t, code, out, cli.Error, "usage: istack prove [--base <branch>] <command that runs the test>")
+		expect(t, code, out, cli.Error, "usage: istack prove [--base <branch>] [--since <commit>] [--failure <text>] <command that runs the test>")
 	})
 }
 

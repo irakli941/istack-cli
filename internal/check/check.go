@@ -28,6 +28,8 @@ type Options struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	Events events.Log
+	// The Claude Code session this runs in, "" outside one.
+	Session string
 }
 
 // run is one run of the checks as it goes.
@@ -81,7 +83,7 @@ func (r *run) pullRequest(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	verdicts, err := pull.Rules(ctx, r.Root, r.cfg, request, r.Events)
+	verdicts, err := pull.Rules(ctx, r.Root, r.cfg, request, r.Events, r.Session)
 	if err != nil {
 		return err
 	}
