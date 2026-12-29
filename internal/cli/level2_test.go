@@ -397,12 +397,12 @@ func TestMerge(t *testing.T) {
 			p.write("clash.txt", "ours\n")
 			p.push("clash")
 		}, "main and this branch change the same lines. Run: git merge origin/main"},
-		{"a conflict with main, and names the broken rules with it", func(p *request) {
+		{"a broken rule before it looks at the conflict with main", func(p *request) {
 			p.mainMoves("clash.txt", "theirs\n")
 			p.write("clash.txt", "ours\n")
 			p.push("clash")
 			p.set("body", "")
-		}, "clash.txt\n\nAlso, the pull request is not ready\n- review: run /code-review"},
+		}, "Not merged: the pull request is not ready\n- review: run /code-review"},
 		{"a check that failed on GitHub", func(p *request) {
 			p.set("statusCheckRollup", []any{map[string]any{"name": "build", "status": "COMPLETED", "conclusion": "FAILURE"}, map[string]any{"context": "deploy", "state": "SUCCESS"}})
 		}, "GitHub's own checks failed: build"},
@@ -428,6 +428,17 @@ func TestMerge(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a broken rule leaves the branch as it was when main is ahead", func(t *testing.T) {
+		p := newRequest(t)
+		p.mainMoves("src/theirs.txt", "theirs\n")
+		p.set("body", "")
+		before := p.git("rev-parse", "HEAD")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "- review: run /code-review")
+		if after := p.git("rev-parse", "HEAD"); after != before {
+			t.Errorf("the branch moved from %s to %s", before, after)
+		}
+	})
 	for _, args := range [][]string{{"merge"}, {"merge", "x"}, {"merge", "0"}, {"merge", "7", "8"}} {
 		t.Run("refuses "+strings.Join(args, " "), func(t *testing.T) {
 			code, out := newRepo(t).istack(args...)

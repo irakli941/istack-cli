@@ -476,8 +476,29 @@ func (s *site) sizes() {
 	if length := utf8.RuneCountInString(s.text[hotPage]); length > hotNear && length <= hotMax {
 		s.warning(hotPage, "%d characters, and %d is the limit, so a session beside this one may have no room for its line. %s", length, hotMax, hotRoom)
 	}
+	s.doubled()
 	if length := utf8.RuneCountInString(s.text[logPage]); length > logMax {
 		s.warning(logPage, "%d characters. Fold the oldest entries (docs-checkup skill)", length)
+	}
+}
+
+var listLine = regexp.MustCompile(`(?m)^(?:[-*+]|\d+[.)])[ \t]+(.+)$`)
+
+// doubled finds lines of docs/hot.md that begin alike. git keeps both when two branches changed the
+// same line, and only one of them is still true.
+func (s *site) doubled() {
+	const alike = 30 // characters. Less, and two lines about one command look the same.
+	seen := map[string]bool{}
+	for _, m := range listLine.FindAllStringSubmatch(s.prose[hotPage], -1) {
+		start := []rune(m[1])
+		if len(start) < alike {
+			continue
+		}
+		key := string(start[:alike])
+		if seen[key] {
+			s.warning(hotPage, `two lines begin with "%s". When both came together in a merge, make them one that is true now`, key)
+		}
+		seen[key] = true
 	}
 }
 

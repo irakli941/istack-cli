@@ -399,3 +399,24 @@ func TestStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestDoubledLines(t *testing.T) {
+	const line = "Bookings: the data and the API are built. "
+	for _, c := range []struct {
+		name, text string
+		warnings   int
+	}{
+		{"one line twice, changed", "- " + line + "No screens.\n- " + line + "Screens too.\n", 1},
+		{"one step twice, under other numbers", "1. " + line + "\n2. " + line + "More.\n", 1},
+		{"lines about one thing", "- Bookings: the data is built.\n- Bookings: the screens are next.\n", 0},
+		{"short lines", "- Bookings\n- Bookings\n", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := correct()
+			p.add("docs/hot.md", c.text)
+			if got := lint(t, p, today); len(got.Problems) != 0 || len(got.Warnings) != c.warnings {
+				t.Errorf("%+v", got)
+			}
+		})
+	}
+}

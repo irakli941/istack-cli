@@ -289,7 +289,7 @@ A page is a Markdown file under `docs/` or `.claude/skills/`, or `CLAUDE.md`, or
 - A `CLAUDE.md` over 10,000 characters, or a `docs/hot.md` over 4,000 characters or more than 14 days behind the newest commit.
 - A `{{BLANK}}` left from the template after setup.
 
-A `CLAUDE.md` over 9,700 characters or a `docs/hot.md` over 3,000 is a warning, so there is time to make room.
+A `CLAUDE.md` over 9,700 characters or a `docs/hot.md` over 3,000 is a warning, so there is time to make room. So are two lines in `docs/hot.md` that begin alike, which git leaves when two branches changed one line.
 
 Problems fail the check. Warnings don't, because time passing must not block an unrelated change.
 
