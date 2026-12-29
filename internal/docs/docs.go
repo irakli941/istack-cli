@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -180,7 +181,13 @@ var (
 const word = `\pL\pM\p{Nd}\p{Pc}`
 
 func (s *site) pointers() {
+	// A page that came from another repository names that one's files, and correcting it would make
+	// it a copy no more. A mistake in harness/checks is reported where it is read.
+	cfg, _ := config.Parse(strings.NewReader(s.checks))
 	for _, page := range s.pages {
+		if slices.ContainsFunc(cfg.Copied, func(folder string) bool { return strings.HasPrefix(page, folder+"/") }) {
+			continue
+		}
 		for _, l := range s.links[page] {
 			switch {
 			case !s.exists[l.target]:

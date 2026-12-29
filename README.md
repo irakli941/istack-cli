@@ -84,9 +84,10 @@ after infra: terraform apply
 - `screens: <path>` is a file or folder that people see.
 - `guards: <path>` is a file that holds a rule, such as the linter's settings. `harness/checks`, `.claude/settings.json` and `.githooks/` always count as guards.
 - `light: <path>` is a file or folder where a mistake loses no data and no money, such as wording or colours. See [Light changes](#light-changes). An `istack` older than v0.8.0 refuses this line.
+- `copied: <folder>` is a skill under `.claude/skills/` that came from another repository. `istack docs` doesn't check its links, so it can stay as it came. An `istack` older than v0.8.1 refuses this line.
 - `after <path>: <step>` is something that has to be done by hand once a change to that file or folder is merged, such as a deploy that doesn't start by itself. `istack merge` ends with the steps the pull request asks for, and writes them into it. An `istack` older than v0.6.0 refuses this line.
 
-`tests`, `screens`, `guards`, `light` and `after` can each have more than one line. A path is a [git pathspec](https://git-scm.com/docs/gitglossary#def_pathspec).
+`tests`, `screens`, `guards`, `light`, `copied` and `after` can each have more than one line. A path is a [git pathspec](https://git-scm.com/docs/gitglossary#def_pathspec).
 
 `istack merge` tests the newest `main` with the packages that are installed. When your tools don't install them by themselves, make that the first check, such as `check packages: pnpm install --frozen-lockfile`.
 
@@ -325,6 +326,8 @@ Bash(gh api *mergePullRequest*)
 ```
 
 The template's list has more than `istack doctor` asks for: the short forms `git commit -n` and `git commit -qn`, a force push written `git push origin +branch`, the rules for `-n` and a force push once more for a command that starts with an option of git itself, such as `git -C ../app commit -n`, and a command that switches the hooks off with `-c core.hooksPath=`.
+
+It also warns, without failing, when your own skills folder (`~/.claude/skills`) has a different skill with the name of one of the project's. Claude Code uses yours then.
 
 ## The event log
 

@@ -101,6 +101,10 @@ func Run(ctx context.Context, root string, cfg config.Config, out io.Writer, log
 		return false
 	}
 
+	for _, name := range hidden(root) {
+		fmt.Fprintf(out, "warning  %s%s: this machine has another version of this skill in its own skills folder, and Claude Code uses that one. Update or remove it there\n", config.Skills, name)
+	}
+
 	problems := 0
 	for _, problem := range tried {
 		if problem != nil {
@@ -262,4 +266,31 @@ func settingsGuards(root string, level int, rules []denial) []error {
 		tried = append(tried, problem)
 	}
 	return tried
+}
+
+// hidden names the project's skills that Claude Code doesn't use on this machine, because the
+// person's own folder has a different skill of the same name. It is no problem of the project, so
+// it fails nothing.
+func hidden(root string) []string {
+	own := os.Getenv("CLAUDE_CONFIG_DIR")
+	if own == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil
+		}
+		own = filepath.Join(home, ".claude")
+	}
+	folder := filepath.Join(root, filepath.FromSlash(config.Skills))
+	entries, _ := os.ReadDir(folder) // A project may have none.
+	var names []string
+	for _, e := range entries {
+		theirs, err := os.ReadFile(filepath.Join(own, "skills", e.Name(), "SKILL.md")) //nolint:gosec // G703: the person's own settings say where their skills are, and the text is only compared.
+		if err != nil {
+			continue
+		}
+		if ours, err := os.ReadFile(filepath.Join(folder, e.Name(), "SKILL.md")); err == nil && !bytes.Equal(ours, theirs) {
+			names = append(names, e.Name())
+		}
+	}
+	return names
 }
