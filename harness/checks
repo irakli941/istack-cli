@@ -2,7 +2,7 @@
 istack: 2
 
 check lint: golangci-lint run
-check scripts: command -v shellcheck || { echo 'no shellcheck on this machine, so only GitHub runs it'; exit 77; }; shellcheck install.sh internal/cli/testdata/pre-push internal/cli/testdata/pre-commit
+check scripts: shellcheck install.sh internal/cli/testdata/pre-push internal/cli/testdata/pre-commit
 check test: go test -race -timeout 20m ./...
 tests: *_test.go
 guards: .golangci.yml
