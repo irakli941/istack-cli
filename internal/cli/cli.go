@@ -43,7 +43,7 @@ const usage = `Usage: istack <command>
 
   check [--pr <number>]   Run every check a merge needs, and hold the pull request to its rules.
   merge <number>          Merge a pull request: only the files that passed every check, on the newest main.
-  prove <command>         Show that a bug fix's test fails without the fix and passes with it.
+  prove <command>         Show that a bug fix's test passes with the fix and fails on its own check without it.
   docs                    Find broken links, orphan pages, stale pages and status contradictions in docs/.
   doctor                  Prove this project's guards still work: the git hooks and the deny list.
   format-staged           Format the files a commit is about to hold. For the pre-commit hook.
@@ -159,9 +159,10 @@ func mergeRequest(ctx context.Context, p Process, args []string) int {
 }
 
 func proveFix(ctx context.Context, p Process, args []string) int {
-	base := "main"
-	if len(args) > 1 && args[0] == "--base" {
-		base, args = args[1], args[2:]
+	trial := prove.Trial{Base: "main"}
+	options := map[string]*string{"--base": &trial.Base, "--since": &trial.Since, "--failure": &trial.Failure}
+	for len(args) > 1 && options[args[0]] != nil {
+		*options[args[0]], args = args[1], args[2:]
 	}
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
@@ -179,11 +180,12 @@ func proveFix(ctx context.Context, p Process, args []string) int {
 		command = strings.Join(quoted, " ")
 	}
 	if strings.TrimSpace(command) == "" {
-		return p.fail(errors.New("usage: istack prove [--base <branch>] <command that runs the test>"))
+		return p.fail(errors.New("usage: istack prove [--base <branch>] [--since <commit>] [--failure <text>] <command that runs the test>"))
 	}
 	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
 		p.used(ctx, root, parts.Prove)
-		return prove.Run(ctx, root, cfg, base, command, p.Stdout)
+		trial.Command = command
+		return prove.Run(ctx, root, cfg, trial, p.Stdout)
 	})
 }
 
