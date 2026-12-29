@@ -1,8 +1,8 @@
 package docs_test
 
 import (
-	"fmt"
 	"bytes"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"

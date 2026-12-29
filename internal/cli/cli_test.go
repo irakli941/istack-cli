@@ -974,9 +974,9 @@ func TestCommandLine(t *testing.T) {
 		expect(t, code, out, cli.OK, "Usage: istack <command>")
 	})
 	t.Run("help for one command", func(t *testing.T) {
-		for _, name := range []string{"prove", "merge", "docs"} {
+		for name, want := range map[string]string{"prove": "usage: istack prove [--base <branch>] [--since <commit>]", "merge": "usage: istack merge <number>", "docs": "Usage: istack <command>"} {
 			code, out := run(t.Context(), t.TempDir(), "", name, "--help")
-			expect(t, code, out, cli.OK, "Usage: istack <command>")
+			expect(t, code, out, cli.OK, want)
 		}
 	})
 	t.Run("no command", func(t *testing.T) {

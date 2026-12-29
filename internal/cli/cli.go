@@ -112,10 +112,24 @@ func Run(ctx context.Context, p Process) int {
 	}
 	// Only the first word: what follows may be a command with a --help of its own.
 	if len(p.Args) > 1 && (p.Args[1] == "--help" || p.Args[1] == "-h") {
+		if _, known := takes[p.Args[0]]; known {
+			fmt.Fprintln(p.Stdout, howTo(p.Args[0]))
+			return OK
+		}
 		return printUsage(ctx, p)
 	}
 	return run(ctx, p, p.Args[1:])
 }
+
+// takes is what a command needs after its name, for those that need something.
+var takes = map[string]string{
+	"check":  "[--pr <number>]",
+	"merge":  "<number>",
+	"prove":  "[--base <branch>] [--since <commit>] [--failure <text>] <command that runs the test>",
+	"record": "<check> <reason>",
+}
+
+func howTo(name string) error { return fmt.Errorf("usage: istack %s %s", name, takes[name]) }
 
 func noArguments(name string, run func(ctx context.Context, p Process) int) command {
 	return func(ctx context.Context, p Process, args []string) int {
@@ -134,7 +148,7 @@ func check(ctx context.Context, p Process, args []string) int {
 	named := false
 	flags.Visit(func(*flag.Flag) { named = true })
 	if err != nil || flags.NArg() > 0 || (named && *pr < 1) {
-		return p.fail(errors.New("usage: istack check [--pr <number>]"))
+		return p.fail(howTo("check"))
 	}
 	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
 		p.used(ctx, root, parts.Check)
@@ -148,7 +162,7 @@ func mergeRequest(ctx context.Context, p Process, args []string) int {
 		number, _ = strconv.Atoi(args[0])
 	}
 	if number < 1 {
-		return p.fail(errors.New("usage: istack merge <number>"))
+		return p.fail(howTo("merge"))
 	}
 	return p.inProject(ctx, func(root string, _ config.Config) (bool, error) {
 		p.used(ctx, root, parts.Merge)
@@ -188,7 +202,7 @@ func proveFix(ctx context.Context, p Process, args []string) int {
 		command = strings.Join(quoted, " ")
 	}
 	if strings.TrimSpace(command) == "" {
-		return p.fail(errors.New("usage: istack prove [--base <branch>] [--since <commit>] [--failure <text>] <command that runs the test>"))
+		return p.fail(howTo("prove"))
 	}
 	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
 		p.used(ctx, root, parts.Prove)
@@ -364,7 +378,7 @@ func bringUp(ctx context.Context, p Process) int {
 // state of the project.
 func record(ctx context.Context, p Process, args []string) int {
 	if len(args) != 2 {
-		return p.fail(errors.New("usage: istack record <check> <reason>"))
+		return p.fail(howTo("record"))
 	}
 	project, err := git.Toplevel(ctx, p.Dir)
 	if err != nil {
