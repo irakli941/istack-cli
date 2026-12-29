@@ -77,7 +77,7 @@ light: app/texts
 after infra: terraform apply
 ```
 
-- `istack: 4` is the rules level the project was written for. See [Updates never fail a passing project](#updates-never-fail-a-passing-project).
+- `istack: 5` is the rules level the project was written for. See [Updates never fail a passing project](#updates-never-fail-a-passing-project).
 - `check <name>: <command>` is one check. The command is any shell command and runs from the root of the project. Write the command itself, not the name of a script that holds it, such as one in `package.json`: changing this file needs a reason in the pull request, and changing that one doesn't. A project must have a check named `lint` and a check named `test`.
 - `format: <command>` is the formatter. istack runs it from the root of the project, once for each file, with the file's full path as its last argument. See [Formatting](#formatting).
 - `tests: <path>` is where the tests are: a folder such as `test`, or a pattern such as `*_test.go`. Level 2 needs at least one.
