@@ -30,7 +30,7 @@ func (c change) spec() (bool, string, error) {
 	if err != nil {
 		return false, "", err
 	}
-	var grilled, broken, excused []string
+	var grilled, settled, broken, excused []string
 	for _, p := range pages {
 		wrong := ""
 		switch {
@@ -42,6 +42,7 @@ func (c change) spec() (bool, string, error) {
 			}
 		case docs.IsSpec(p.old) && p.before != docs.Draft && !p.rewritten:
 			// It was past draft on the base branch, so it was settled before this change.
+			settled = append(settled, p.path)
 		case p.now == docs.Draft && len(outside) == 0:
 			// Nothing is built on it yet.
 		default:
@@ -70,8 +71,11 @@ func (c change) spec() (bool, string, error) {
 		return false, strings.Join(broken, ". Also ") + `. If it ran somewhere else or isn't needed, write "No grilling run: <where it ran, or why not>" in the PR body`, nil
 	case len(broken) > 0:
 		notes = append(notes, "explained in the PR body: "+strings.Join(excused, ", "))
-	case len(grilled) == 0:
+	case len(grilled)+len(settled) == 0:
 		notes = append(notes, "no spec to grill yet")
+	}
+	if len(settled) > 0 {
+		notes = append(notes, "settled on "+c.Base+" before this change: "+strings.Join(settled, ", "))
 	}
 	return true, strings.Join(notes, "; "), nil
 }
