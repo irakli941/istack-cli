@@ -259,6 +259,7 @@ Nothing updates by itself. A project that stays on an older version keeps workin
 | `spec` | 4 | adds a spec or takes one out of draft, or gives another page in `docs/` a spec's status line | [A run of the grilling skill](#grilled-specs) that named the spec, or `No grilling run: <where it ran, or why not>`. |
 | `docs` | 5 | changes anything outside `docs/` | A change to `docs/hot.md`, and for a feature to `docs/product.md` or a spec, or `Docs unchanged: <why>`. And `Decided in chat: nothing`, or `Decided in chat: <what, and the page that has it>` with that page changed. |
 | `session` | 5 | is a further task in a [session that already merged one](#one-task-per-session) | `Same session: <why>`. |
+| `conflicts` | 1 | adds git's conflict marks, such as `<<<<<<< HEAD`, to any file | Them settled, or `Conflict marks kept: <why>`. |
 | `guards` | 2 | changes a guard, deletes a test file, ends with fewer tests, or switches off a test or a lint rule | `Guards changed: <why>`. |
 
 ### Grilled specs
@@ -289,7 +290,7 @@ A page is a Markdown file under `docs/` or `.claude/skills/`, or `CLAUDE.md`, or
 - A `CLAUDE.md` over 10,000 characters, or a `docs/hot.md` over 4,000 characters or more than 14 days behind the newest commit.
 - A `{{BLANK}}` left from the template after setup.
 
-A `CLAUDE.md` over 9,700 characters or a `docs/hot.md` over 3,000 is a warning, so there is time to make room. So are two lines in `docs/hot.md` that begin alike, which git leaves when two branches changed one line.
+A `CLAUDE.md` over 9,700 characters or a `docs/hot.md` over 3,000 is a warning, so there is time to make room. So are two lines in `docs/hot.md` that begin alike, which git leaves when two branches changed one line, and git's conflict marks left in a page.
 
 Problems fail the check. Warnings don't, because time passing must not block an unrelated change.
 
@@ -370,7 +371,7 @@ A run of `grilling` or `grill-me` also holds the specs it named, as `"specs":["d
 
 ## Updates never fail a passing project
 
-`harness/checks` starts with a level, such as `istack: 2`. A rule that could fail a project that passes today ships as a new level, and a project moves to it when it updates its files. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
+`harness/checks` starts with a level, such as `istack: 2`. A rule that could fail a project that passes today ships as a new level, and a project moves to it when it updates its files. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. The one exception is the `conflicts` rule, which holds at every level: a merge with conflict marks in it isn't finished. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
 
 | Level | Adds |
 |---|---|

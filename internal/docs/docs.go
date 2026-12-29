@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -477,6 +478,7 @@ func (s *site) sizes() {
 		s.warning(hotPage, "%d characters, and %d is the limit, so a session beside this one may have no room for its line. %s", length, hotMax, hotRoom)
 	}
 	s.doubled()
+	s.unsettled()
 	if length := utf8.RuneCountInString(s.text[logPage]); length > logMax {
 		s.warning(logPage, "%d characters. Fold the oldest entries (docs-checkup skill)", length)
 	}
@@ -499,6 +501,17 @@ func (s *site) doubled() {
 			s.warning(hotPage, `two lines begin with "%s". When both came together in a merge, make them one that is true now`, key)
 		}
 		seen[key] = true
+	}
+}
+
+var conflictMark = regexp.MustCompile(`(?m)^(?:<{7}|>{7}|\|{7})\s`)
+
+// unsettled finds pages with git's conflict marks left in them, outside code blocks.
+func (s *site) unsettled() {
+	for _, page := range slices.Sorted(maps.Keys(s.prose)) {
+		if conflictMark.MatchString(s.prose[page]) {
+			s.warning(page, "holds git's conflict marks (<<<<<<<) from a merge. Settle them")
+		}
 	}
 }
 

@@ -382,6 +382,10 @@ func TestMerge(t *testing.T) {
 		}, "these files are not committed"},
 		{"a merge that GitHub only queued", func(p *request) { p.set("fakeQueue", true) }, "GitHub put PR 7 in its merge queue"},
 		{"a pull request without a review", func(p *request) { p.set("body", "## Why\nx") }, "- review: run /code-review, then answer each finding"},
+		{"conflict marks left in a file", func(p *request) {
+			p.write("src/code.txt", "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> origin/main\n")
+			p.push("settle main")
+		}, "- conflicts: git's conflict marks (<<<<<<<) were added in src/code.txt. Settle them"},
 		{"a pull request that is merged", func(p *request) { p.set("state", "MERGED") }, "PR 7 is merged"},
 		{"a draft", func(p *request) { p.set("isDraft", true) }, "PR 7 is a draft"},
 		{"a pull request from a fork", func(p *request) { p.set("isCrossRepository", true) }, "comes from a fork"},
@@ -438,6 +442,14 @@ func TestMerge(t *testing.T) {
 		if after := p.git("rev-parse", "HEAD"); after != before {
 			t.Errorf("the branch moved from %s to %s", before, after)
 		}
+	})
+	t.Run("takes conflict marks that are explained", func(t *testing.T) {
+		p := newRequest(t)
+		p.write("src/code.txt", "<<<<<<< HEAD\n")
+		p.push("an example")
+		p.set("body", ready+"Conflict marks kept: a test reads them\n")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Merged PR 7")
 	})
 	for _, args := range [][]string{{"merge"}, {"merge", "x"}, {"merge", "0"}, {"merge", "7", "8"}} {
 		t.Run("refuses "+strings.Join(args, " "), func(t *testing.T) {

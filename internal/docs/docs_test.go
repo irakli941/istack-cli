@@ -400,6 +400,27 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+func TestConflictMarks(t *testing.T) {
+	const clash = "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> origin/main\n"
+	for _, c := range []struct {
+		name, text string
+		warnings   int
+	}{
+		{"a clash left in a page", clash, 1},
+		{"one mark left behind", "ours\n>>>>>>> origin/main\n", 1},
+		{"a clash shown as an example", "```\n" + clash + "```\n", 0},
+		{"an underlined heading", "Heading\n=======\n", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := correct()
+			p.add("docs/hot.md", c.text)
+			if got := lint(t, p, today); len(got.Problems) != 0 || len(got.Warnings) != c.warnings {
+				t.Errorf("%+v", got)
+			}
+		})
+	}
+}
+
 func TestDoubledLines(t *testing.T) {
 	const line = "Bookings: the data and the API are built. "
 	for _, c := range []struct {

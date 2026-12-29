@@ -31,6 +31,9 @@ var (
 	comment       = regexp.MustCompile(`(?s)<!--.*?(?:-->|\z)`)
 	fix           = regexp.MustCompile(`(?i)^(bug ?)?fix(es|ed)?\b`)
 	noFailingTest = regexp.MustCompile(`(?m)^No failing test` + reason)
+	// What git writes around a clash. A line of only "=======" also underlines a heading.
+	conflictMark  = regexp.MustCompile(`^(?:<{7}|>{7}|\|{7})\s`)
+	marksKept     = regexp.MustCompile(`(?m)^Conflict marks kept` + reason)
 	guardsChanged = regexp.MustCompile(`(?m)^Guards changed` + reason)
 	reviewSection = regexp.MustCompile(`(?ms)^## Review[ \t]*$(.*?)(?:^## |\z)`)
 	finding       = regexp.MustCompile(`(?m)^(?:[-*+]|\d+[.)])[ \t]+.*`)
@@ -130,7 +133,42 @@ func Rules(ctx context.Context, root string, cfg config.Config, r Request, log e
 		}
 		verdicts = append(verdicts, Verdict{rule.name, passed, note})
 	}
+	// At every level, because such a merge isn't finished. Said only when it happens.
+	marked, err := c.marked()
+	if err != nil {
+		return nil, err
+	}
+	if marked != nil {
+		verdicts = append(verdicts, Verdict{"conflicts", marksKept.MatchString(c.text), `git's conflict marks (<<<<<<<) were added in ` + strings.Join(marked, ", ") + `. Settle them, or write "Conflict marks kept: <why>" in the PR body`})
+	}
 	return verdicts, nil
+}
+
+// marked lists the files in which the pull request adds more of git's conflict marks than it
+// takes away.
+func (c change) marked() ([]string, error) {
+	all, err := c.count(conflictMark, ".")
+	if err != nil || len(all) == 0 {
+		return nil, err
+	}
+	files, err := c.changed("AMRT")
+	if err != nil {
+		return nil, err
+	}
+	var marked []string
+	for _, file := range files {
+		marks, err := c.count(conflictMark, ":(top,literal)"+file)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range marks {
+			if n > 0 {
+				marked = append(marked, file)
+				break
+			}
+		}
+	}
+	return marked, nil
 }
 
 // Screens is the one rule of level 1. A pull request that can't be read fails it.
