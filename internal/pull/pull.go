@@ -2,6 +2,7 @@
 package pull
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -49,11 +50,14 @@ const (
 
 // View reads the named fields of pull request number with the GitHub CLI.
 func View(ctx context.Context, root string, number int, fields string, stderr io.Writer) (Request, error) {
+	var said bytes.Buffer
 	cmd := exec.CommandContext(ctx, "gh", "pr", "view", strconv.Itoa(number), "--json", fields)
 	cmd.Dir = root
-	cmd.Stderr = stderr
+	// The GitHub CLI prints hints there when all went well. Only an error is worth showing.
+	cmd.Stderr = &said
 	out, err := cmd.Output()
 	if err != nil {
+		_, _ = said.WriteTo(stderr)
 		return Request{}, fmt.Errorf("gh pr view %d: %w", number, err)
 	}
 	var r Request

@@ -110,6 +110,10 @@ func Run(ctx context.Context, p Process) int {
 	if !known {
 		return p.fail(fmt.Errorf("unknown command %q", p.Args[0]))
 	}
+	// Only the first word: what follows may be a command with a --help of its own.
+	if len(p.Args) > 1 && (p.Args[1] == "--help" || p.Args[1] == "-h") {
+		return printUsage(ctx, p)
+	}
 	return run(ctx, p, p.Args[1:])
 }
 

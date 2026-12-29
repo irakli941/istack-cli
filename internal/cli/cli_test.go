@@ -935,6 +935,12 @@ func TestCommandLine(t *testing.T) {
 		code, out := run(t.Context(), t.TempDir(), "", "help")
 		expect(t, code, out, cli.OK, "Usage: istack <command>")
 	})
+	t.Run("help for one command", func(t *testing.T) {
+		for _, name := range []string{"prove", "merge", "docs"} {
+			code, out := run(t.Context(), t.TempDir(), "", name, "--help")
+			expect(t, code, out, cli.OK, "Usage: istack <command>")
+		}
+	})
 	t.Run("no command", func(t *testing.T) {
 		code, out := run(t.Context(), t.TempDir(), "")
 		expect(t, code, out, cli.Error, "Usage: istack <command>")
