@@ -663,6 +663,28 @@ func TestDoctor(t *testing.T) {
 			t.Errorf("exit code %d, output %q", code, out)
 		}
 	})
+	t.Run("warns of a skill that the person's own one hides, and fails nothing", func(t *testing.T) {
+		r, home := healthy(t), t.TempDir()
+		t.Setenv("CLAUDE_CONFIG_DIR", home)
+		for name, theirs := range map[string]string{"older": "v1", "same": "v2", "only-here": ""} {
+			r.write(".claude/skills/"+name+"/SKILL.md", "v2")
+			if theirs == "" {
+				continue
+			}
+			folder := filepath.Join(home, "skills", name)
+			if err := os.MkdirAll(folder, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(folder, "SKILL.md"), []byte(theirs), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		code, out := r.istack("doctor")
+		expect(t, code, out, cli.OK, "warning  .claude/skills/older: this machine has another version", "15 guards tried, 0 problems\n")
+		if strings.Count(out, "warning") != 1 {
+			t.Errorf("not one warning:\n%s", out)
+		}
+	})
 	cases := []struct {
 		name   string
 		damage func(r *repo)
@@ -909,6 +931,22 @@ func TestDocs(t *testing.T) {
 			"problem  docs/new.md: is an orphan",
 			"4 pages, 2 problems, 0 warnings\n")
 	})
+	t.Run("leaves the links of a copied skill alone, and no others", func(t *testing.T) {
+		r := newRepo(t)
+		r.write(".claude/skills/theirs/SKILL.md", "[x](gone.md)\n")
+		r.write(".claude/skills/theirs-not/SKILL.md", "[x](gone.md)\n")
+		r.write("harness/checks", r.read("harness/checks")+"\ncopied: .claude/skills/theirs/\n")
+		code, out := r.istack("docs")
+		expect(t, code, out, cli.Failed, "problem  .claude/skills/theirs-not/SKILL.md: links to gone.md", "5 pages, 1 problems, 0 warnings\n")
+	})
+	t.Run("a page that is no skill can't be called copied", func(t *testing.T) {
+		for _, folder := range []string{"docs", ".claude/skills", ".claude/skills/../../docs"} {
+			r := newRepo(t)
+			r.write("harness/checks", r.read("harness/checks")+"\ncopied: "+folder+"\n")
+			code, out := r.istack("docs")
+			expect(t, code, out, cli.Error, "is not the folder of a skill")
+		}
+	})
 	t.Run("fails a hot.md the commits have left behind", func(t *testing.T) {
 		r := newRepo(t)
 		r.write("docs/hot.md", "# Now\nUpdated: 2 Jan 2020\n")
@@ -934,6 +972,12 @@ func TestCommandLine(t *testing.T) {
 	t.Run("help", func(t *testing.T) {
 		code, out := run(t.Context(), t.TempDir(), "", "help")
 		expect(t, code, out, cli.OK, "Usage: istack <command>")
+	})
+	t.Run("help for one command", func(t *testing.T) {
+		for name, want := range map[string]string{"prove": "usage: istack prove [--base <branch>] [--since <commit>]", "merge": "usage: istack merge <number>", "docs": "Usage: istack <command>"} {
+			code, out := run(t.Context(), t.TempDir(), "", name, "--help")
+			expect(t, code, out, cli.OK, want)
+		}
 	})
 	t.Run("no command", func(t *testing.T) {
 		code, out := run(t.Context(), t.TempDir(), "")

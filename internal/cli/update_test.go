@@ -301,6 +301,29 @@ func TestUpdateFiles(t *testing.T) {
 		u.there.has(".claude/skills/grill/SKILL.md", "grill harder\n")
 	})
 
+	t.Run("without a record, a hook of the project's own isn't taken for a new one of istack's", func(t *testing.T) {
+		u := newUpdating(t)
+		hook := func(event, command string) string {
+			return "    \"" + event + "\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"" + command + "\"\n          }\n        ]\n      }\n    ]"
+		}
+		settings := func(hooks ...string) string {
+			return "{\n  \"hooks\": {\n" + strings.Join(hooks, ",\n") + "\n  }\n}\n"
+		}
+		const path = ".claude/settings.json"
+		first, last := hook("SessionStart", "istack unsaved"), hook("UserPromptExpansion", "istack skill-used")
+		mine, added := hook("PreToolUse", "node mine.ts"), hook("UserPromptSubmit", "istack one-task")
+		u.template.write(path, settings(first, last))
+		u.template.commit("version two")
+		u.write(path, settings(first, last, mine))
+		u.save()
+		u.template.write(path, settings(first, added, last))
+		u.template.commit("version three")
+
+		code, out := u.update("v0.3.0")
+		expect(t, code, out, cli.OK, "changed   "+path)
+		u.there.has(path, settings(first, added, last, mine))
+	})
+
 	t.Run("a deny rule of the project's own stays", func(t *testing.T) {
 		u := newUpdating(t)
 		mine := strings.Replace(u.read(".claude/settings.json"), `"Bash(rm -rf *)",`, `"Bash(rm -rf *)",`+"\n"+`      "Bash(drop database *)",`, 1)

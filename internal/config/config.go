@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,11 +18,14 @@ import (
 // Path is where the file lives, from the root of the project.
 const Path = "harness/checks"
 
+// Skills is where a project keeps its skills.
+const Skills = ".claude/skills/"
+
 // The newest rules level this build knows. A rule that could fail a project that passes today
 // only ever ships as a new level, so updating istack never turns a project red.
 const maxLevel = 5
 
-const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>", "screens: <path>", "tests: <path>", "guards: <path>", "light: <path>" or "after <path>: <step>". A newer istack may know more lines: istack update`
+const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>", "screens: <path>", "tests: <path>", "guards: <path>", "light: <path>", "copied: <skill folder>" or "after <path>: <step>". A newer istack may know more lines: istack update`
 
 // Check is one command a merge needs to pass.
 type Check struct {
@@ -47,6 +51,8 @@ type Config struct {
 	// Files where a mistake loses no data and no money, such as wording. A pull request that changes
 	// nothing else takes a shorter way.
 	Light []string
+	// Folders of skills copied from another repository, kept as they came.
+	Copied []string
 }
 
 var blank = regexp.MustCompile(`\{\{[A-Z_]+\}\}`)
@@ -122,6 +128,12 @@ func (c *Config) add(line string) error {
 		c.Guards = append(c.Guards, value)
 	case key == "light":
 		c.Light = append(c.Light, value)
+	case key == "copied":
+		folder := path.Clean(value)
+		if !strings.HasPrefix(folder, Skills) {
+			return fmt.Errorf("\"copied: %s\" is not the folder of a skill. Write \"copied: %s<name>\"", value, Skills)
+		}
+		c.Copied = append(c.Copied, folder)
 	case len(words) > 1 && words[0] == "check":
 		name := strings.Join(words[1:], " ")
 		if c.Has(name) {

@@ -71,7 +71,7 @@ func Run(ctx context.Context, o check.Options) error {
 // would be merged.
 func try(ctx context.Context, o check.Options, request pull.Request) (merged bool, err error) {
 	if err := bringIn(ctx, o, request.Base); err != nil {
-		return false, err
+		return false, withRules(ctx, o, request, err)
 	}
 	// Read only now: the base can bring new checks and a new level.
 	cfg, err := config.Load(o.Root)
@@ -205,6 +205,27 @@ func ready(ctx context.Context, o check.Options) (pull.Request, error) {
 		return pull.Request{}, refuse("PR %d has commits this checkout doesn't. Run: git pull --no-rebase origin %s", o.PR, branch)
 	}
 	return request, nil
+}
+
+// withRules adds the rules this branch breaks to a clash with the base, so they are not found out
+// only after the clash is settled. They are held again on what will be merged.
+func withRules(ctx context.Context, o check.Options, request pull.Request, clash error) error {
+	refused, ok := errors.AsType[RefusedError](clash)
+	if !ok {
+		return clash
+	}
+	cfg, err := config.Load(o.Root)
+	if err != nil {
+		return clash
+	}
+	verdicts, err := pull.Rules(ctx, o.Root, cfg, request, o.Events, o.Session)
+	if err != nil {
+		return clash
+	}
+	if rules, ok := errors.AsType[RefusedError](broken(verdicts)); ok {
+		return refuse("%s\n\nAlso, %s", refused.Why, rules.Why)
+	}
+	return clash
 }
 
 func broken(verdicts []pull.Verdict) error {

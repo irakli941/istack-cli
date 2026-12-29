@@ -24,7 +24,7 @@ type Template struct{ URL, Commit string }
 
 // templateCommit is the commit of the template this release brings into a project. Its hash is
 // the proof that what git fetches is what the release meant.
-const templateCommit = "6e856f5efd12b1a03b07e980d9a93f11705e81bc"
+const templateCommit = "0e6924a5b1e9cefa38fc5edd5a1d7b773ebc2d89"
 
 // Released is the template of this release.
 var Released = Template{"https://github.com/irakli941/istack", templateCommit}
@@ -236,21 +236,25 @@ func (u updater) closest(path string, my entry, older []files) (best entry, foun
 	return best, found, nil
 }
 
-// different counts the lines that only one of two blobs has.
+// different counts the lines that only one of two blobs has. How often it has one doesn't count: a
+// hook the project added to its settings repeats the braces and keys of every other hook, and would
+// look like the hook a newer version adds.
 func (u updater) different(a, b string) (int, error) {
-	count := map[string]int{}
-	for blob, step := range map[string]int{a: 1, b: -1} {
+	has := map[string]int{}
+	for blob, side := range map[string]int{a: 1, b: 2} {
 		text, err := git.Output(u.ctx, u.root, "cat-file", "blob", blob)
 		if err != nil {
 			return 0, err
 		}
 		for line := range strings.Lines(text) {
-			count[strings.TrimRight(line, "\r\n")] += step
+			has[strings.TrimRight(line, "\r\n")] |= side
 		}
 	}
 	total := 0
-	for _, n := range count {
-		total += max(n, -n)
+	for _, sides := range has {
+		if sides != 1|2 {
+			total++
+		}
 	}
 	return total, nil
 }

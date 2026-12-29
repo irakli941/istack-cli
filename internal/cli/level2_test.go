@@ -49,6 +49,7 @@ func fakeGitHub(dir string, args []string) int {
 			pr["fakeSeen"] = true
 			break
 		}
+		fmt.Fprintln(os.Stderr, "a hint from gh")
 		_ = json.NewEncoder(os.Stdout).Encode(pr)
 		return 0
 	case "edit":
@@ -396,6 +397,12 @@ func TestMerge(t *testing.T) {
 			p.write("clash.txt", "ours\n")
 			p.push("clash")
 		}, "main and this branch change the same lines. Run: git merge origin/main"},
+		{"a conflict with main, and names the broken rules with it", func(p *request) {
+			p.mainMoves("clash.txt", "theirs\n")
+			p.write("clash.txt", "ours\n")
+			p.push("clash")
+			p.set("body", "")
+		}, "clash.txt\n\nAlso, the pull request is not ready\n- review: run /code-review"},
 		{"a check that failed on GitHub", func(p *request) {
 			p.set("statusCheckRollup", []any{map[string]any{"name": "build", "status": "COMPLETED", "conclusion": "FAILURE"}, map[string]any{"context": "deploy", "state": "SUCCESS"}})
 		}, "GitHub's own checks failed: build"},
@@ -443,6 +450,8 @@ func TestPullRequestRules(t *testing.T) {
 		{"a finding without an answer among others", func(p *request) { p.set("body", "## Review\n- fixed: a typo\n- crash when the cart is empty\n") }, `- FAIL review: a finding has no answer yet. Start it with "fixed:", "later:" or "dismissed:": - crash when`},
 		{"a numbered finding without an answer", func(p *request) { p.set("body", "## Review\nNo findings\n1. a crash\n") }, "- FAIL review: a finding has no answer yet"},
 		{"no findings yet", func(p *request) { p.set("body", "## Review\nNo findings yet, still to run\n") }, "- FAIL review: run /code-review"},
+		{"no findings, after the number of rounds", func(p *request) { p.set("body", "## Review\none round: no findings.\n") }, "- pass review"},
+		{"no findings, but not run", func(p *request) { p.set("body", "## Review\nnot run: no findings\n") }, "- FAIL review: run /code-review"},
 		{"no findings, with a word about it", func(p *request) { p.set("body", "## Review\n- No findings: two passes.\n") }, "- pass review"},
 		{"an empty review", func(p *request) { p.set("body", "## Review\n\n## Next\n- fixed: x") }, "- FAIL review: run /code-review"},
 		{"a review only in the template's comment", func(p *request) { p.set("body", "## Review\n<!--\n- fixed: x\nNo findings -->\n") }, "- FAIL review"},
@@ -541,6 +550,14 @@ func TestPullRequestRules(t *testing.T) {
 		p.set("body", "")
 		code, out := p.istack("check", "--pr", "7")
 		expect(t, code, out, cli.Failed, "- FAIL review", "- FAIL fix", "- not run: lint\n- not run: test")
+	})
+	t.Run("leaves out the hints gh prints when all went well", func(t *testing.T) {
+		p := newRequest(t)
+		code, out := p.istack("check", "--pr", "7")
+		expect(t, code, out, cli.OK, "- pass review")
+		if strings.Contains(out, "a hint from gh") {
+			t.Errorf("gh's hint is in the output:\n%s", out)
+		}
 	})
 	t.Run("stops when GitHub can't be read", func(t *testing.T) {
 		p := newRequest(t)

@@ -2,6 +2,7 @@ package docs_test
 
 import (
 	"bytes"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -189,8 +190,8 @@ func TestProblems(t *testing.T) {
 			p.replace("CLAUDE.md", "@docs/hot.md\n", "")
 		}, []string{"docs/hot.md: is missing; every session starts from it"}},
 		{
-			"a hot.md one character too long", func(p project) { p.padTo("docs/hot.md", 3001) },
-			[]string{"docs/hot.md: is 3001 characters, over 3000"},
+			"a hot.md one character too long", func(p project) { p.padTo("docs/hot.md", 4001) },
+			[]string{"docs/hot.md: is 4001 characters, over 4000"},
 		},
 		{
 			"a CLAUDE.md one character too long", func(p project) { p.padTo("CLAUDE.md", 10001) },
@@ -369,12 +370,15 @@ func TestRoadmapNamesEveryFeature(t *testing.T) {
 	}
 }
 
-func TestClaudeAlmostFull(t *testing.T) {
-	p := correct()
-	p.padTo("CLAUDE.md", 10_000)
-	got := lint(t, p, today)
-	if len(got.Problems) != 0 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0].Message, "10000 characters, and 10000 is the limit") {
-		t.Errorf("%+v", got)
+func TestPagesAlmostFull(t *testing.T) {
+	for page, limit := range map[string]int{"CLAUDE.md": 10_000, "docs/hot.md": 4_000} {
+		p := correct()
+		p.padTo(page, limit)
+		got := lint(t, p, today)
+		want := fmt.Sprintf("%d characters, and %d is the limit", limit, limit)
+		if len(got.Problems) != 0 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0].Message, want) {
+			t.Errorf("%s: %+v", page, got)
+		}
 	}
 }
 
