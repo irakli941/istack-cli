@@ -127,6 +127,7 @@ func TestDocsRule(t *testing.T) {
 		"no word about the chat":      {[]string{"docs/hot.md"}, "Kind: other\n", "- FAIL docs: think back over what the person decided in chat"},
 		"the hint pasted":             {[]string{"docs/hot.md"}, "Kind: other\nDecided in chat: <what>\n", "- FAIL docs: think back"},
 		"a decision in no page":       {[]string{"docs/hot.md"}, "Kind: other\nDecided in chat: no loyalty points\n", "- FAIL docs: the PR body names a decision from chat"},
+		"a decision that starts so":   {[]string{"docs/hot.md"}, "Kind: other\nDecided in chat: nothing is refundable after 24 hours\n", "- FAIL docs: the PR body names a decision"},
 		"a decision in a page":        {[]string{"docs/hot.md", "docs/product.md"}, "Kind: other\nDecided in chat: no loyalty points, docs/product.md\n", "- pass docs"},
 		"a feature nobody marked":     {[]string{"docs/hot.md"}, "Kind: feature\nNo test: x\nTried: x\nDecided in chat: nothing\n", "- FAIL docs: say in docs/product.md or the spec how far"},
 		"a feature in product.md":     {[]string{"docs/hot.md", "docs/product.md"}, "Kind: feature\nNo test: x\nTried: x\nDecided in chat: nothing\n", "- pass docs"},

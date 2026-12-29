@@ -70,20 +70,30 @@ func Run(ctx context.Context, root string, cfg config.Config, t Trial, out io.Wr
 	if err != nil {
 		return false, err
 	}
-	if _, err := git.Fetch(ctx, root, t.Base); err != nil {
-		return false, err
-	}
-	fork, err := git.Output(ctx, root, "merge-base", "FETCH_HEAD", "HEAD")
+	base, err := git.Fetch(ctx, root, t.Base)
 	if err != nil {
 		return false, err
 	}
-	before, err := t.before(ctx, root, fork)
+	fork, err := git.Output(ctx, root, "merge-base", base, "HEAD")
 	if err != nil {
 		return false, err
+	}
+	before, err := t.before(ctx, root, base, fork)
+	if err != nil {
+		return false, err
+	}
+	between := func(from string, paths []string) ([]string, error) {
+		listed, err := git.Output(ctx, root, append([]string{"diff", "--name-only", "-z", "--no-renames", from, "HEAD", "--"}, paths...)...)
+		return git.Paths(listed), err
 	}
 	changed := func(paths ...string) ([]string, error) {
-		listed, err := git.Output(ctx, root, append([]string{"diff", "--name-only", "-z", "--no-renames", before, "HEAD", "--"}, paths...)...)
-		return git.Paths(listed), err
+		files, err := between(before, paths)
+		if err != nil || before == fork {
+			return files, err
+		}
+		// The base may have come in after that commit. What only it changed is not the fix.
+		mine, err := between(fork, paths)
+		return slices.DeleteFunc(files, func(file string) bool { return !slices.Contains(mine, file) }), err
 	}
 	tests, err := changed(cfg.Tests...)
 	if err != nil {
@@ -115,6 +125,16 @@ func Run(ctx context.Context, root string, cfg config.Config, t Trial, out io.Wr
 	with, err := try("with the fix")
 	if err != nil {
 		return false, err
+	}
+	if reader != nil && with.report == nil && !with.failed {
+		if err := t.nameable(root, nil, tests); err != nil {
+			return false, fmt.Errorf("%s passed but left no report. %w", reader.name, err)
+		}
+		reader = nil
+		fmt.Fprintln(out, "It left no report, so istack goes by what it prints")
+		if with, err = try("with the fix"); err != nil {
+			return false, err
+		}
 	}
 	if problem := t.fits(with); problem != "" {
 		fmt.Fprintln(out, "not proved: "+problem)
@@ -166,7 +186,7 @@ func Run(ctx context.Context, root string, cfg config.Config, t Trial, out io.Wr
 
 // before returns the commit the fix is taken back to: where the branch left its base, or the one
 // that was named, which has to be a commit of this branch.
-func (t Trial) before(ctx context.Context, root, fork string) (string, error) {
+func (t Trial) before(ctx context.Context, root, base, fork string) (string, error) {
 	if t.Since == "" {
 		return fork, nil
 	}
@@ -174,7 +194,7 @@ func (t Trial) before(ctx context.Context, root, fork string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("--since %s is no commit here", t.Since)
 	}
-	after, err := git.Contains(ctx, root, since, fork)
+	theirs, err := git.Contains(ctx, root, base, since)
 	if err != nil {
 		return "", err
 	}
@@ -182,7 +202,7 @@ func (t Trial) before(ctx context.Context, root, fork string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !after || !mine {
+	if !mine || theirs && since != fork {
 		return "", fmt.Errorf("--since %s is not a commit of this branch", t.Since)
 	}
 	return since, nil
@@ -218,11 +238,11 @@ func (t Trial) run(ctx context.Context, root, scratch string, reader *runner, ou
 	if err := os.RemoveAll(file); err != nil {
 		return attempt{}, err
 	}
-	command, env := t.Command, []string(nil)
+	command := t.Command
 	if reader != nil {
-		command, env = reader.ask(ctx, root, command, file)
+		command = reader.asked(command, file)
 	}
-	ended, err := shell.Quiet(ctx, root, command, log, env)
+	ended, err := shell.Quiet(ctx, root, command, log, nil)
 	if err != nil {
 		return attempt{}, err
 	}
@@ -242,8 +262,11 @@ func (t Trial) run(ctx context.Context, root, scratch string, reader *runner, ou
 	if err != nil {
 		return attempt{}, fmt.Errorf("can't read the report of %s: %w", reader.name, err)
 	}
-	a.report = &said
-	if a.failed {
+	a.report = said
+	switch {
+	case a.failed && said == nil:
+		fmt.Fprintln(out, ended.Tail)
+	case a.failed:
 		said.write(out, ended.Tail)
 	}
 	return a, nil
@@ -289,11 +312,22 @@ func (t Trial) caught(with, bare attempt) (saw, problem string) {
 	if !bare.failed {
 		return "", "the test passes without the fix, so it doesn't catch the bug"
 	}
+	if with.report != nil && bare.report == nil {
+		return "", neverRan
+	}
 	if bare.report == nil {
+		blocked := ""
 		for line := range strings.Lines(bare.printed) {
-			if strings.Contains(line, t.Failure) && !missing.MatchString(strings.TrimSpace(line)) {
+			switch {
+			case !strings.Contains(line, t.Failure):
+			case missing.MatchString(strings.TrimSpace(line)):
+				blocked = line
+			default:
 				return "it prints: " + short(line), ""
 			}
+		}
+		if blocked != "" {
+			return "", "without the fix something is missing: " + short(blocked) + ". " + untold
 		}
 		return "", fmt.Sprintf("without the fix the command failed, but never printed %q, so it failed for another reason", t.Failure)
 	}
@@ -316,11 +350,11 @@ func (t Trial) caught(with, bare attempt) (saw, problem string) {
 	}
 	switch {
 	case other == nil && len(bare.report.results) == 0:
-		return "", "without the fix the test never ran, because the code broke first. That says nothing about the bug. " + takeLess
+		return "", neverRan
 	case other == nil:
 		return "", "without the fix something failed, but no test that passed with it"
 	case missing.MatchString(other.why):
-		return "", fmt.Sprintf("without the fix %q fails because something is missing, not because of the bug: %s. %s", other.name, short(other.why), takeLess)
+		return "", fmt.Sprintf("without the fix %q fails because something is missing: %s. %s", other.name, short(other.why), untold)
 	case hidden(other.why):
 		return "", fmt.Sprintf("%q is a property test that doesn't say why it failed. Give fc.assert the option includeErrorInReport: true, then try again", other.name)
 	case t.Failure != "":
@@ -328,6 +362,10 @@ func (t Trial) caught(with, bare attempt) (saw, problem string) {
 	}
 	return "", fmt.Sprintf("without the fix %q stops on an error before its own check: %s. If that error is the bug, name it: istack prove --failure '<words of the error>' <command>", other.name, short(other.why))
 }
+
+const neverRan = "without the fix the test never ran, because the code broke first. That says nothing about the bug. " + takeLess
+
+const untold = "istack can't tell that from code that went away with the fix, also when --failure names it. " + takeLess + `. If the missing thing is the bug itself, write "No failing test: <why>" in the PR body`
 
 const takeLess = "When the code it fixes is new on this branch, take out only the fix: istack prove --since <the commit before the fix> <command>"
 

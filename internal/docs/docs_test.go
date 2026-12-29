@@ -361,6 +361,9 @@ func TestRoadmapNamesEveryFeature(t *testing.T) {
 	if len(got.Problems) != 1 || !strings.Contains(got.Problems[0].Message, `has the feature "rooms and room types", which docs/roadmap.md doesn't name`) {
 		t.Errorf("a missing feature: %v", got.Problems)
 	}
+	if got := at("5", "| Rooms | planned | no |\n", "Mail, later, bathrooms\n"); len(got.Problems) != 1 {
+		t.Errorf("a name inside another word: %v", got.Problems)
+	}
 	if got := at("4", features, "Mail\n"); len(got.Problems) != 0 {
 		t.Errorf("level 4: %v", got.Problems)
 	}

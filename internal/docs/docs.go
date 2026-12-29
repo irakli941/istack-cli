@@ -377,10 +377,15 @@ func (s *site) planned() {
 		} else if m := featureLink.FindStringSubmatch(name); m != nil {
 			name = m[1]
 		}
-		if name = strings.Trim(flat(name), " ."); name != "" && !strings.Contains(roadmap, name) {
+		if name = strings.Trim(flat(name), " ."); name != "" && !names(roadmap, name) {
 			s.problem(productPage, "has the feature %q, which %s doesn't name. Say there in which phase it comes", name, roadmapPage)
 		}
 	}
+}
+
+// names reports whether text holds name as words of its own, and not inside another word.
+func names(text, name string) bool {
+	return regexp.MustCompile(`(?:^|[^\pL\pM\pN])` + regexp.QuoteMeta(name) + `(?:$|[^\pL\pM\pN])`).MatchString(text)
 }
 
 func (s *site) adrs() {

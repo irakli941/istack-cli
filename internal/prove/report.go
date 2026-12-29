@@ -2,15 +2,14 @@ package prove
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -33,19 +32,19 @@ type report struct {
 type runner struct {
 	name string
 	call *regexp.Regexp
-	// ask returns the command and the environment that make the runner write its report to file.
-	ask func(ctx context.Context, dir, command, file string) (string, []string)
+	// option makes the runner write its report to file.
+	option func(file string) string
 	// read reads the report from file, or from what the command printed.
-	read func(file, printed []byte) (report, error)
-	// alone is set when the runner is asked with words at the end of the command.
-	alone bool
+	read func(file, printed []byte) (*report, error)
+	// last is set when the option goes at the end of the command, which then holds nothing else.
+	last bool
 }
 
 var runners = []runner{
-	{name: "go test", call: regexp.MustCompile(`(?:^|[\s/;&|(])go test(?:\s|$)`), ask: askGo, read: readGo},
-	{name: "vitest", call: regexp.MustCompile(`(?:^|[\s/])vitest(?:\.mjs)?(?:\s|$)`), ask: askVitest, read: readJest, alone: true},
-	{name: "jest", call: regexp.MustCompile(`(?:^|[\s/])jest(?:\.js)?(?:\s|$)`), ask: askJest, read: readJest, alone: true},
-	{name: "pytest", call: regexp.MustCompile(`(?:^|[\s/;&|(])(?:pytest|py\.test)(?:\s|$)`), ask: askPytest, read: readPytest},
+	{name: "go test", call: regexp.MustCompile(`(?:^|[\s/;&|(])go test\b`), option: func(string) string { return "-json" }, read: readGo},
+	{name: "vitest", call: regexp.MustCompile(`(?:^|[\s/])vitest(?:\.mjs)?(?:\s|$)`), option: vitestOption, read: readJest, last: true},
+	{name: "jest", call: regexp.MustCompile(`(?:^|[\s/])jest(?:\.js)?(?:\s|$)`), option: jestOption, read: readJest, last: true},
+	{name: "pytest", call: regexp.MustCompile(`(?:^|[\s/;&|(])(?:pytest|py\.test)\b`), option: pytestOption, read: readPytest},
 }
 
 var (
@@ -69,84 +68,123 @@ var missing = regexp.MustCompile(`(?i)` + strings.Join([]string{
 
 // readable returns the runner a command starts, or nil when istack can't read its results.
 func readable(command string) *runner {
-	bare := quoted.ReplaceAllString(command, "x")
+	bare := bare(command)
 	for i, r := range runners {
-		if r.call.MatchString(bare) && (!r.alone || !joined.MatchString(bare)) {
+		if r.call.MatchString(bare) && (!r.last || !joined.MatchString(bare)) {
 			return &runners[i]
 		}
 	}
 	return nil
 }
 
-func askGo(ctx context.Context, dir, command, _ string) (string, []string) {
-	cmd := exec.CommandContext(ctx, "go", "env", "GOFLAGS")
-	cmd.Dir = dir
-	flags, _ := cmd.Output() // Without go the command itself says so.
-	return command, []string{"GOFLAGS=" + strings.TrimSpace(string(flags)+" -json")}
+// bare is the command with its quoted parts blanked out, each letter in its place.
+func bare(command string) string {
+	return quoted.ReplaceAllStringFunc(command, func(text string) string { return strings.Repeat("_", len(text)) })
 }
 
-func askVitest(_ context.Context, _, command, file string) (string, []string) {
-	return command + " --reporter=default --reporter=json --outputFile.json=" + quote(file), nil
+// asked is the command with the runner's option in it. The option is in the command and not in the
+// environment, because a test can start the same runner itself.
+func (r runner) asked(command, file string) string {
+	if r.last {
+		return command + " " + r.option(file)
+	}
+	var out strings.Builder
+	done := 0
+	for _, at := range r.call.FindAllStringIndex(bare(command), -1) {
+		out.WriteString(command[done:at[1]] + " " + r.option(file))
+		done = at[1]
+	}
+	return out.String() + command[done:]
 }
 
-func askJest(_ context.Context, _, command, file string) (string, []string) {
-	return command + " --json --outputFile=" + quote(file), nil
+func vitestOption(file string) string {
+	return "--reporter=default --reporter=json --outputFile.json=" + quote(file)
 }
 
-func askPytest(_ context.Context, _, command, file string) (string, []string) {
-	return command, []string{"PYTEST_ADDOPTS=" + strings.TrimSpace(os.Getenv("PYTEST_ADDOPTS")+" --junitxml="+quote(file))}
-}
+func jestOption(file string) string { return "--json --outputFile=" + quote(file) }
+
+func pytestOption(file string) string { return "--junitxml=" + quote(file) }
 
 func quote(text string) string { return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'" }
 
-// load reads the report of a run. A runner that stopped early has written none.
-func (r runner) load(file, log string) (report, error) {
+// load reads the report of a run. It returns nil when there is none: the runner stopped early, or
+// the option never reached it.
+func (r runner) load(file, log string) (*report, error) {
 	printed, err := os.ReadFile(log)
 	if err != nil {
-		return report{}, err
+		return nil, err
 	}
 	written, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return report{}, err
+		return nil, err
 	}
 	return r.read(written, printed)
 }
 
-type goEvent struct{ Action, Package, Test, Output string }
+type goEvent struct{ Action, Package, Test, Output, OutputType string }
 
-func readGo(_, printed []byte) (report, error) {
-	var out report
-	said := map[string]*strings.Builder{}
+// goTest is what one Go test printed.
+type goTest struct{ all, failure strings.Builder }
+
+var goLine = regexp.MustCompile(`(?m)^\s+\S+\.go:\d+: `)
+
+// why returns what the test failed with, and whether it crashed. What it logged on the way there
+// says nothing about the failure.
+func (t *goTest) why() (why string, crashed bool) {
+	all := t.all.String()
+	for _, crash := range []string{"panic: ", "fatal error: "} {
+		if strings.HasPrefix(all, crash) {
+			return all, true
+		}
+		if at := strings.Index(all, "\n"+crash); at >= 0 {
+			return all[at+1:], true
+		}
+	}
+	if t.failure.Len() > 0 {
+		return strings.TrimSpace(t.failure.String()), false
+	}
+	// An older Go doesn't mark a failure. It is what the test said last.
+	if at := goLine.FindAllStringIndex(all, -1); at != nil {
+		all = all[at[len(at)-1][0]:]
+	}
+	return strings.TrimSpace(all), false
+}
+
+func readGo(_, printed []byte) (*report, error) {
+	var out *report
+	tests := map[string]*goTest{}
 	var ended []goEvent
 	var builds strings.Builder
 	for line := range bytes.Lines(printed) {
 		var e goEvent
-		if json.Unmarshal(line, &e) != nil {
+		if json.Unmarshal(line, &e) != nil || e.Action == "" {
 			continue // Not every line comes from go test.
 		}
+		out = &report{}
 		key := e.Package + " " + e.Test
+		if tests[key] == nil {
+			tests[key] = &goTest{}
+		}
+		said := strings.TrimSpace(e.Output)
 		switch {
 		case e.Action == "build-output":
 			builds.WriteString(e.Output)
 		case e.Test == "":
-		case e.Action == "output":
-			if said[key] == nil {
-				said[key] = &strings.Builder{}
-			}
-			if !strings.HasPrefix(strings.TrimSpace(e.Output), "=== ") && !strings.HasPrefix(strings.TrimSpace(e.Output), "--- ") {
-				_, _ = said[key].WriteString(e.Output)
+		case e.Action == "output" && !strings.HasPrefix(said, "=== ") && !strings.HasPrefix(said, "--- "):
+			tests[key].all.WriteString(e.Output)
+			if strings.HasPrefix(e.OutputType, "error") {
+				tests[key].failure.WriteString(e.Output)
 			}
 		case e.Action == "pass", e.Action == "fail":
 			ended = append(ended, e)
 		}
 	}
+	if out == nil {
+		return nil, nil
+	}
 	for _, e := range ended {
 		key := e.Package + " " + e.Test
-		why := ""
-		if said[key] != nil {
-			why = strings.TrimSpace(said[key].String())
-		}
-		crashed := strings.HasPrefix(why, "panic: ") || strings.Contains(why, "\npanic: ") || strings.Contains(why, "fatal error: ")
+		why, crashed := tests[key].why()
 		out.results = append(out.results, result{name: e.Test, key: key, passed: e.Action == "pass", why: why, own: !crashed})
 	}
 	out.results = leaves(out.results)
@@ -154,26 +192,21 @@ func readGo(_, printed []byte) (report, error) {
 	return out, nil
 }
 
-// leaves drops a Go test that only failed because one of its subtests did.
+// leaves drops each Go test with a subtest that failed. It fails because of that one, whatever it
+// printed itself.
 func leaves(results []result) []result {
-	var kept []result
-	for _, r := range results {
-		parent := false
-		for _, other := range results {
-			parent = parent || !r.passed && !other.passed && r.why == "" && strings.HasPrefix(other.key, r.key+"/")
-		}
-		if !parent {
-			kept = append(kept, r)
-		}
-	}
-	return kept
+	return slices.DeleteFunc(slices.Clone(results), func(r result) bool {
+		return !r.passed && slices.ContainsFunc(results, func(other result) bool {
+			return !other.passed && strings.HasPrefix(other.key, r.key+"/")
+		})
+	})
 }
 
 // readJest reads the JSON of jest, which vitest writes too.
-func readJest(file, _ []byte) (report, error) {
-	var out report
+func readJest(file, _ []byte) (*report, error) {
+	out := &report{}
 	if len(file) == 0 {
-		return out, nil
+		return nil, nil
 	}
 	var said struct {
 		Files []struct {
@@ -187,7 +220,7 @@ func readJest(file, _ []byte) (report, error) {
 		} `json:"testResults"`
 	}
 	if err := json.Unmarshal(file, &said); err != nil {
-		return out, err
+		return nil, err
 	}
 	for _, f := range said.Files {
 		if len(f.Tests) == 0 && out.broken == "" {
@@ -257,10 +290,10 @@ func plain(message string) string {
 	return strings.TrimSpace(message)
 }
 
-func readPytest(file, _ []byte) (report, error) {
-	var out report
+func readPytest(file, _ []byte) (*report, error) {
+	out := &report{}
 	if len(file) == 0 {
-		return out, nil
+		return nil, nil
 	}
 	type problem struct {
 		Message string `xml:"message,attr"`
@@ -277,7 +310,7 @@ func readPytest(file, _ []byte) (report, error) {
 		Cases []testCase `xml:"testsuite>testcase"`
 	}
 	if err := xml.Unmarshal(file, &said); err != nil {
-		return out, err
+		return nil, err
 	}
 	for _, c := range said.Cases {
 		r := result{name: c.Name, key: c.Class + " " + c.Name}

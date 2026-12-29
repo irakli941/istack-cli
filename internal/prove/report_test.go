@@ -71,6 +71,18 @@ func TestReadable(t *testing.T) {
 	}
 }
 
+func TestAsked(t *testing.T) {
+	for command, want := range map[string]string{
+		"cd a && go test ./...; go test 'go test'": "cd a && go test -json ./...; go test -json 'go test'",
+		"python3 -m pytest -q":                     "python3 -m pytest --junitxml='/r' -q",
+		"npx jest a.test.js":                       "npx jest a.test.js --json --outputFile='/r'",
+	} {
+		if got := readable(command).asked(command, "/r"); got != want {
+			t.Errorf("asked(%q) = %q, want %q", command, got, want)
+		}
+	}
+}
+
 func TestReadJest(t *testing.T) {
 	got, err := readJest([]byte(`{"testResults":[
 		{"name":"/app/b.test.ts","status":"failed","message":"Cannot find module './x'","assertionResults":[]},

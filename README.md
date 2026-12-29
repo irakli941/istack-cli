@@ -211,14 +211,14 @@ istack prove go test ./internal/cart -run TestEmptyCart
 
 A test that passes with and without the fix proves nothing. `istack prove` runs the command with the fix. Then it takes everything but the tests back to where the branch left `main`, runs the command again, and puts the fix back. The same test has to pass the first time and fail on its own check the second. Commit the fix and its test first.
 
-It says `not proved`, and why, when no test ran, when the code broke before the test started, and when the test failed because a function, a file or a table went away with the fix.
+It says `not proved`, and why, when no test ran, when the code broke before the test started, and when the test failed because a function, a file or a table is missing. istack can't tell a missing thing that is the bug from one that went away with the fix, so such a bug needs `No failing test: <why>`.
 
 | Option | When |
 |---|---|
 | `--since <commit>` | The code that is fixed is new on this branch. It takes the files back to that commit, the one before the fix, and not to `main`. |
 | `--failure '<text>'` | The bug is a crash, so the test stops before its own check: name words of the error. Or the command is none that istack can read. |
 
-It reads the results of `go test`, `vitest`, `jest` and `pytest`, called by name. `vitest` and `jest` must stand alone in the command, without `|` or `&&`. For any other command `--failure` is needed, and its text has to be in a test this branch changes. That is weaker: istack then knows what was printed, not which test ran.
+It reads the results of `go test`, `vitest`, `jest` and `pytest`, called by name. `vitest` and `jest` must stand alone in the command, without `|` or `&&`. For any other command, and for one of these that leaves no report, such as in a container, `--failure` is needed, and its text has to be in a test this branch changes. That is weaker: istack then knows what was printed, not which test ran.
 
 It can't judge the check itself. A test that expects 201 and gets 500 failed on its own check, whatever caused the 500, so read the failure it prints. For a pull request that isn't based on `main`, name its base: `istack prove --base <branch> <command>`.
 

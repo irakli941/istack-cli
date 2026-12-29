@@ -22,7 +22,7 @@ func goFix(t *testing.T, test string) *request {
 	p.git("push", "--quiet", "origin", "main")
 	p.git("checkout", "--quiet", "-B", "work")
 	p.write("cart.go", "package cart\n\n// Total is right.\nfunc Total() int { return 2 }\n\n// New comes with the fix.\nfunc New() int { return 2 }\n")
-	p.write("cart_test.go", "package cart\n\nimport \"testing\"\n\n"+test+"\n")
+	p.write("cart_test.go", "package cart\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n)\n\nvar _ = exec.Command\n\n"+test+"\n")
 	p.commit("fix the total")
 	p.git("push", "--quiet", "--force", "origin", "work")
 	p.set("title", "fix: the total")
@@ -48,8 +48,28 @@ func TestProveReadsGo(t *testing.T) {
 		"another failure than the named one": {own, "go test .", []string{"--failure", "wrong name"}, cli.Failed, `fails, but doesn't say "wrong name"`},
 		"a missing file": {
 			`func TestTotal(t *testing.T) { if Total() != 2 { t.Fatal("open rates.json: no such file or directory") } }`, "go test .", nil, cli.Failed,
-			"fails because something is missing, not because of the bug",
+			"fails because something is missing: ",
 		},
+		"a parent that talks, over a missing file": {
+			`func TestTotal(t *testing.T) { t.Log("loading"); t.Run("one", func(t *testing.T) { if Total() != 2 { t.Fatal("open rates.json: no such file or directory") } }) }`, "go test .", nil, cli.Failed,
+			`"TestTotal/one" fails because something is missing`,
+		},
+		"a log about a missing file on the way": {
+			`func TestTotal(t *testing.T) { t.Log("config.json: no such file or directory, using defaults"); if Total() != 2 { t.Fatal("wrong total") } }`, "go test .", nil, cli.OK,
+			"wrong total",
+		},
+		"a missing thing that is named": {
+			`func TestTotal(t *testing.T) { if Total() != 2 { t.Fatal("open rates.json: no such file or directory") } }`, "go test .",
+			[]string{"--failure", "rates.json"},
+			cli.Failed,
+			`write "No failing test: <why>"`,
+		},
+		"a test that runs go itself": {
+			"func TestTotal(t *testing.T) { out, _ := exec.Command(\"go\", \"list\", \".\").Output(); if string(out) != \"cart\\n\" { t.Fatalf(\"go list says %s\", out) }; if Total() != 2 { t.Fatal(\"wrong total\") } }", "go test .", nil, cli.OK,
+			"wrong total",
+		},
+		"no report, and no text":  {own, "go test . > /dev/null", nil, cli.Error, "go test passed but left no report."},
+		"no report, but the text": {own, "go test . > out.txt; ended=$?; sed s/^{// out.txt; rm out.txt; exit $ended", []string{"--failure", "wrong total"}, cli.OK, "proved: it passes with the fix, and without it it prints: "},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -76,6 +96,12 @@ func TestProveReadsGo(t *testing.T) {
 		expect(t, code, out, cli.Failed, "the code broke first", "istack prove --since <the commit before the fix>")
 		code, out = p.istack("prove", "--since", feature, "go test -run TestTax .")
 		expect(t, code, out, cli.OK, `"TestTax" fails on: `)
+		// istack merge brings main in before it asks for the proof.
+		p.mainMoves("other.go", "package cart\n")
+		p.git("pull", "--quiet", "--no-rebase", "origin", "main")
+		code, out = p.istack("prove", "--since", feature, "go test -run TestTax .")
+		expect(t, code, out, cli.OK, `"TestTax" fails on: `)
+		p.git("push", "--quiet", "origin", "work")
 		if p.git("status", "--porcelain") != "" || !strings.Contains(p.read("tax.go"), "return 3") {
 			t.Error("the fix is not back")
 		}

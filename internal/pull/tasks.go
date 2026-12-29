@@ -14,7 +14,7 @@ import (
 var (
 	docsUnchanged = regexp.MustCompile(`(?m)^Docs unchanged` + reason)
 	decided       = regexp.MustCompile(`(?m)^Decided in chat: *([^\s<].*)$`)
-	nothing       = regexp.MustCompile(`(?i)^(?:nothing|none)\b`)
+	nothing       = regexp.MustCompile(`(?i)^(?:nothing|none)[\s.!]*$`)
 	sameSession   = regexp.MustCompile(`(?m)^Same session` + reason)
 )
 
