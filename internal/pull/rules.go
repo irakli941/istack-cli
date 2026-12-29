@@ -35,7 +35,8 @@ var (
 	reviewSection = regexp.MustCompile(`(?ms)^## Review[ \t]*$(.*?)(?:^## |\z)`)
 	finding       = regexp.MustCompile(`(?m)^(?:[-*+]|\d+[.)])[ \t]+.*`)
 	answered      = regexp.MustCompile(`(?i)^\S+[ \t]+(?:fixed|later|dismissed)` + reason)
-	noFindings    = regexp.MustCompile(`(?im)^(?:[-*+][ \t]+)?(?:(?:one|two|three|\d+)[ \t]+(?:rounds?|pass(?:es)?)[:,][ \t]*)?no findings[ \t]*(?:[.:;,(].*)?$`)
+	noFindings    = regexp.MustCompile(`(?im)^(?:[-*+][ \t]+)?(?:(?:one|two|three|\d+)[ \t]+(?:rounds?|pass(?:es)?)[:,][ \t]*)?no findings(?:[ \t]*[.:;,(].*|[ \t]+(?:from|in|on|by|after|at|for|left)\b.*)?[ \t]*$`)
+	notYet        = regexp.MustCompile(`(?i)\byet\b`)
 	kindLine      = regexp.MustCompile(`(?m)^Kind:(.*)$`)
 	feature       = regexp.MustCompile(`(?i)^feat(ure)?\b`)
 	noTest        = regexp.MustCompile(`(?m)^No test` + reason)
@@ -176,6 +177,11 @@ func (c change) screens() (bool, string, error) {
 }
 
 // review: someone read the change, and every finding has an answer.
+// foundNothing reports whether a review section says that the review ran and found nothing.
+func foundNothing(section string) bool {
+	return slices.ContainsFunc(noFindings.FindAllString(section, -1), func(line string) bool { return !notYet.MatchString(line) })
+}
+
 func (c change) review() (bool, string, error) {
 	outside, err := c.changed(anyChange, ".", ":(exclude)docs")
 	if err != nil {
@@ -194,7 +200,7 @@ func (c change) review() (bool, string, error) {
 			return false, `a finding has no answer yet. Start it with "fixed:", "later:" or "dismissed:": ` + strings.TrimSpace(line), nil
 		}
 	}
-	if len(findings) == 0 && !noFindings.MatchString(section) {
+	if len(findings) == 0 && !foundNothing(section) {
 		return false, `run /code-review, then answer each finding under "## Review" in the PR body: "- fixed: <what>", "- later: <what, and where it is written down>" or "- dismissed: <what, and why>". With none, start a line with "No findings"`, nil
 	}
 	return true, "every finding is answered in the PR body", nil

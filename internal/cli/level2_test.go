@@ -462,6 +462,8 @@ func TestPullRequestRules(t *testing.T) {
 		{"a numbered finding without an answer", func(p *request) { p.set("body", "## Review\nNo findings\n1. a crash\n") }, "- FAIL review: a finding has no answer yet"},
 		{"no findings yet", func(p *request) { p.set("body", "## Review\nNo findings yet, still to run\n") }, "- FAIL review: run /code-review"},
 		{"no findings, after the number of rounds", func(p *request) { p.set("body", "## Review\none round: no findings.\n") }, "- pass review"},
+		{"no findings, and where from", func(p *request) { p.set("body", "## Review\nNo findings from `/code-review` (low) on this branch.\n") }, "- pass review"},
+		{"no findings from it yet", func(p *request) { p.set("body", "## Review\nNo findings from `/code-review` yet\n") }, "- FAIL review: run /code-review"},
 		{"no findings, but not run", func(p *request) { p.set("body", "## Review\nnot run: no findings\n") }, "- FAIL review: run /code-review"},
 		{"no findings, with a word about it", func(p *request) { p.set("body", "## Review\n- No findings: two passes.\n") }, "- pass review"},
 		{"an empty review", func(p *request) { p.set("body", "## Review\n\n## Next\n- fixed: x") }, "- FAIL review: run /code-review"},
