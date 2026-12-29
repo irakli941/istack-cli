@@ -1,6 +1,7 @@
 package docs_test
 
 import (
+	"fmt"
 	"bytes"
 	"maps"
 	"slices"
@@ -265,7 +266,7 @@ func TestNoProblem(t *testing.T) {
 			p.add("docs/product.md", "| {{FEATURE}} | {{STATUS}} | {{LIVE}} |\n")
 		}},
 		{"pages as long as they may be", func(p project) {
-			p.padTo("docs/hot.md", 3000)
+			p.padTo("docs/hot.md", 2600)
 			p.padTo("CLAUDE.md", 9700)
 			p.padTo("docs/decisions.md", 40000)
 		}},
@@ -369,12 +370,15 @@ func TestRoadmapNamesEveryFeature(t *testing.T) {
 	}
 }
 
-func TestClaudeAlmostFull(t *testing.T) {
-	p := correct()
-	p.padTo("CLAUDE.md", 10_000)
-	got := lint(t, p, today)
-	if len(got.Problems) != 0 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0].Message, "10000 characters, and 10000 is the limit") {
-		t.Errorf("%+v", got)
+func TestPagesAlmostFull(t *testing.T) {
+	for page, limit := range map[string]int{"CLAUDE.md": 10_000, "docs/hot.md": 3_000} {
+		p := correct()
+		p.padTo(page, limit)
+		got := lint(t, p, today)
+		want := fmt.Sprintf("%d characters, and %d is the limit", limit, limit)
+		if len(got.Problems) != 0 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0].Message, want) {
+			t.Errorf("%s: %+v", page, got)
+		}
 	}
 }
 

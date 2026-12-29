@@ -23,6 +23,7 @@ const (
 	claudeMax   = 10_000 // characters. Every session loads CLAUDE.md whole.
 	claudeNear  = 9_700  // characters. A rule or two still fits.
 	hotMax      = 3_000  // characters. Every session loads docs/hot.md whole too.
+	hotNear     = 2_600  // characters. Several sessions can each still add a line.
 	hotDays     = 14
 	checkedDays = 180    // facts from outside are looked up again after this
 	logMax      = 40_000 // characters in docs/decisions.md before old entries are folded
@@ -39,6 +40,9 @@ const (
 	setupSkill  = ".claude/skills/start-project"
 	folded      = "Still in force, from folded entries"
 )
+
+// hotRoom says how docs/hot.md gets shorter without losing what a session needs.
+const hotRoom = "Change the line of a piece of work instead of adding one, take out what is finished or no longer true, and move detail to the page of the part it is about"
 
 // Finding is one thing wrong, and the page or row it is wrong in.
 type Finding struct {
@@ -468,7 +472,10 @@ func (s *site) sizes() {
 	if s.text[hotPage] == "" {
 		s.problem(hotPage, "is missing; every session starts from it")
 	}
-	s.size(hotPage, hotMax, "Keep one line per piece of work and link to the page that has the rest")
+	s.size(hotPage, hotMax, hotRoom)
+	if length := utf8.RuneCountInString(s.text[hotPage]); length > hotNear && length <= hotMax {
+		s.warning(hotPage, "%d characters, and %d is the limit, so a session beside this one may have no room for its line. %s", length, hotMax, hotRoom)
+	}
 	if length := utf8.RuneCountInString(s.text[logPage]); length > logMax {
 		s.warning(logPage, "%d characters. Fold the oldest entries (docs-checkup skill)", length)
 	}
