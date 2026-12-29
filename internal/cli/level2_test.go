@@ -397,6 +397,12 @@ func TestMerge(t *testing.T) {
 			p.write("clash.txt", "ours\n")
 			p.push("clash")
 		}, "main and this branch change the same lines. Run: git merge origin/main"},
+		{"a conflict with main, and names the broken rules with it", func(p *request) {
+			p.mainMoves("clash.txt", "theirs\n")
+			p.write("clash.txt", "ours\n")
+			p.push("clash")
+			p.set("body", "")
+		}, "clash.txt\n\nAlso, the pull request is not ready\n- review: run /code-review"},
 		{"a check that failed on GitHub", func(p *request) {
 			p.set("statusCheckRollup", []any{map[string]any{"name": "build", "status": "COMPLETED", "conclusion": "FAILURE"}, map[string]any{"context": "deploy", "state": "SUCCESS"}})
 		}, "GitHub's own checks failed: build"},

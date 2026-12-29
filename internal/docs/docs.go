@@ -22,8 +22,8 @@ import (
 const (
 	claudeMax   = 10_000 // characters. Every session loads CLAUDE.md whole.
 	claudeNear  = 9_700  // characters. A rule or two still fits.
-	hotMax      = 3_000  // characters. Every session loads docs/hot.md whole too.
-	hotNear     = 2_600  // characters. Several sessions can each still add a line.
+	hotMax      = 4_000  // characters. Every session loads docs/hot.md whole too.
+	hotNear     = 3_000  // characters. Several sessions can each still add a line.
 	hotDays     = 14
 	checkedDays = 180    // facts from outside are looked up again after this
 	logMax      = 40_000 // characters in docs/decisions.md before old entries are folded
