@@ -74,25 +74,27 @@ var oneTest = regexp.MustCompile(`(?:^|[^.\w])(?:it|test)(?:\.each\b.*?\))?\(|\b
 // change is a pull request's text and its diff against the base branch.
 type change struct {
 	Request
-	ctx  context.Context
-	root string
-	cfg  config.Config
-	log  events.Log
-	base string // the newest commit of the base branch
-	text string // the body without its comments
+	ctx     context.Context
+	root    string
+	cfg     config.Config
+	log     events.Log
+	session string // the Claude Code session this runs in, "" outside one
+	base    string // the newest commit of the base branch
+	text    string // the body without its comments
 	// What the "Kind:" lines say, from level 3 on. strange is a line that says something else.
 	kinds   map[string]bool
 	strange string
 }
 
-// Rules holds the pull request to every rule of the project's level.
-func Rules(ctx context.Context, root string, cfg config.Config, r Request, log events.Log) ([]Verdict, error) {
+// Rules holds the pull request to every rule of the project's level. session is the Claude Code
+// session this runs in, "" outside one.
+func Rules(ctx context.Context, root string, cfg config.Config, r Request, log events.Log, session string) ([]Verdict, error) {
 	base, err := git.Fetch(ctx, root, r.Base)
 	if err != nil {
 		return nil, err
 	}
 	text := comment.ReplaceAllString(strings.ReplaceAll(r.Body, "\r\n", "\n"), "")
-	c := change{Request: r, ctx: ctx, root: root, cfg: cfg, log: log, base: base, text: text}
+	c := change{Request: r, ctx: ctx, root: root, cfg: cfg, log: log, session: session, base: base, text: text}
 	type held struct {
 		name string
 		hold func() (bool, string, error)
@@ -108,8 +110,19 @@ func Rules(ctx context.Context, root string, cfg config.Config, r Request, log e
 	if cfg.Level >= 4 {
 		rules = append(rules, held{"spec", c.spec})
 	}
+	if cfg.Level >= 5 {
+		rules = append(rules, held{"docs", c.docs}, held{"session", c.oneTask})
+	}
+	light, err := Light(ctx, root, cfg, base)
+	if err != nil {
+		return nil, err
+	}
 	var verdicts []Verdict
 	for _, rule := range rules {
+		if light != "" && slices.Contains(spared, rule.name) {
+			verdicts = append(verdicts, Verdict{rule.name, true, light})
+			continue
+		}
 		passed, note, err := rule.hold()
 		if err != nil {
 			return nil, err
@@ -127,7 +140,7 @@ func Screens(ctx context.Context, root string, cfg config.Config, number int, st
 	r, err := View(ctx, root, number, ForRules, stderr)
 	var verdicts []Verdict
 	if err == nil {
-		verdicts, err = Rules(ctx, root, cfg, r, events.Log{}) // Level 1 has no rule that reads the log.
+		verdicts, err = Rules(ctx, root, cfg, r, events.Log{}, "") // Level 1 has no rule that reads the log.
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)

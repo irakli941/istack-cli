@@ -266,7 +266,7 @@ func TestNoProblem(t *testing.T) {
 		}},
 		{"pages as long as they may be", func(p project) {
 			p.padTo("docs/hot.md", 3000)
-			p.padTo("CLAUDE.md", 10000)
+			p.padTo("CLAUDE.md", 9700)
 			p.padTo("docs/decisions.md", 40000)
 		}},
 		{"Windows line ends", func(p project) {
@@ -342,6 +342,37 @@ func TestStaleness(t *testing.T) {
 			t.Errorf("problems %v, warnings %v", report.Problems, report.Warnings)
 		}
 	})
+}
+
+func TestRoadmapNamesEveryFeature(t *testing.T) {
+	at := func(level, features, roadmap string) docs.Report {
+		p := correct()
+		p.replace("harness/checks", "istack: 1", "istack: "+level+"\ntests: ui")
+		p.add("docs/product.md", features)
+		p["docs/roadmap.md"] = "# Roadmap\n" + roadmap
+		p.add("docs/README.md", "[r](roadmap.md)\n")
+		return lint(t, p, today)
+	}
+	const features = "| Desk · **Rooms and room types:** many at once | planned | no |\n"
+	if got := at("5", features, "- **Desk:** Mail; later;\n  rooms and\n  room types\n"); len(got.Problems) != 0 {
+		t.Errorf("a complete roadmap: %v", got.Problems)
+	}
+	got := at("5", features, "Mail, later\n")
+	if len(got.Problems) != 1 || !strings.Contains(got.Problems[0].Message, `has the feature "rooms and room types", which docs/roadmap.md doesn't name`) {
+		t.Errorf("a missing feature: %v", got.Problems)
+	}
+	if got := at("4", features, "Mail\n"); len(got.Problems) != 0 {
+		t.Errorf("level 4: %v", got.Problems)
+	}
+}
+
+func TestClaudeAlmostFull(t *testing.T) {
+	p := correct()
+	p.padTo("CLAUDE.md", 10_000)
+	got := lint(t, p, today)
+	if len(got.Problems) != 0 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0].Message, "10000 characters, and 10000 is the limit") {
+		t.Errorf("%+v", got)
+	}
 }
 
 func TestStatus(t *testing.T) {

@@ -35,7 +35,7 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 | `istack check` | Runs every check in `harness/checks`, in order, and stops at the first failure. It ends with a summary. |
 | `istack check --pr <n>` | Does the same, and holds the pull request to [its rules](#pull-request-rules). It reads the pull request with `gh`. |
 | `istack merge <n>` | [Merges a pull request](#istack-merge): only the files that passed every check, on top of the newest `main`. |
-| `istack prove <command>` | [Shows that a bug fix's test catches the bug](#istack-prove): it fails without the fix and passes with it. |
+| `istack prove <command>` | [Shows that a bug fix's test catches the bug](#istack-prove): it passes with the fix and fails on its own check without it. |
 | `istack docs` | Finds broken links, orphan pages, stale pages, and pages that disagree about a feature's status. |
 | `istack doctor` | Tries the project's [guards](#what-istack-doctor-checks): the git hooks, the setting that makes git run them, and the Claude Code settings. |
 | `istack parts` | [Shows which parts and skills are on](#istack-parts), and when each was last used. |
@@ -43,6 +43,7 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 | `istack format-edited` | Formats the file Claude Code just wrote, for a project that calls it from a `PostToolUse` hook. |
 | `istack skill-used` | Records the skill Claude Code just used. Its [hooks](#istack-parts) call it. |
 | `istack unsaved` | [Tells Claude which of its work is only on this machine](#the-save-reminder). Its hooks call it. |
+| `istack one-task` | [Tells Claude that its session already finished a task](#one-task-per-session). Its hook calls it. |
 | `istack update` | [Brings istack to its latest release](#istack-update): the program on this machine and the files of this project. |
 | `istack record <check> <reason>` | Logs something a hook refused. The pre-push hook calls it after it has refused a push to `main`. |
 | `istack version` | Prints the version. |
@@ -54,14 +55,14 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 | 2 | `istack` could not do its job: a wrong command, a wrong `harness/checks`, or a tool it needs failed. |
 | 130 | You pressed Ctrl-C. |
 
-`istack format-staged`, `istack skill-used` and `istack unsaved` always exit 0, because none of them may stop a commit, a command you typed, or Claude when it is done.
+`istack format-staged`, `istack skill-used`, `istack unsaved` and `istack one-task` always exit 0, because none of them may stop a commit, a command you typed, or Claude when it is done.
 
 ## `harness/checks`
 
 A project lists what a merge needs in one file, `harness/checks`:
 
 ```
-istack: 4
+istack: 5
 
 check docs: istack docs
 check harness: istack doctor
@@ -72,6 +73,7 @@ format: gofmt -w
 tests: *_test.go
 screens: app/routes
 guards: .golangci.yml
+light: app/texts
 after infra: terraform apply
 ```
 
@@ -81,9 +83,10 @@ after infra: terraform apply
 - `tests: <path>` is where the tests are: a folder such as `test`, or a pattern such as `*_test.go`. Level 2 needs at least one.
 - `screens: <path>` is a file or folder that people see.
 - `guards: <path>` is a file that holds a rule, such as the linter's settings. `harness/checks`, `.claude/settings.json` and `.githooks/` always count as guards.
+- `light: <path>` is a file or folder where a mistake loses no data and no money, such as wording or colours. See [Light changes](#light-changes). An `istack` older than v0.8.0 refuses this line.
 - `after <path>: <step>` is something that has to be done by hand once a change to that file or folder is merged, such as a deploy that doesn't start by itself. `istack merge` ends with the steps the pull request asks for, and writes them into it. An `istack` older than v0.6.0 refuses this line.
 
-`tests`, `screens`, `guards` and `after` can each have more than one line. A path is a [git pathspec](https://git-scm.com/docs/gitglossary#def_pathspec).
+`tests`, `screens`, `guards`, `light` and `after` can each have more than one line. A path is a [git pathspec](https://git-scm.com/docs/gitglossary#def_pathspec).
 
 `istack merge` tests the newest `main` with the packages that are installed. When your tools don't install them by themselves, make that the first check, such as `check packages: pnpm install --frozen-lockfile`.
 
@@ -165,6 +168,22 @@ It stays silent:
 
 Both hooks are written `istack unsaved || true`, because an older `istack` exits with 2 there, and that would keep Claude from stopping. What a session knew is kept in `.git/istack/sessions` and deleted after 30 days. `istack parts` shows whether the hooks are there and how many times Claude was reminded.
 
+## One task per session
+
+A long session reads its whole past again with every step, so a second task in it costs more than in a fresh one. At level 5:
+
+- `istack merge` notes which session merged a task, and says at the end that the next one belongs in a fresh session. Pages under `docs/` and [light changes](#light-changes) are no task.
+- `istack one-task`, on the `UserPromptSubmit` hook, tells Claude the same when the person writes again, once after each merge. It is written `istack one-task || true`, because an exit code of 2 there throws away what the person wrote.
+- The `session` rule refuses the next pull request of that session without a line `Same session: <why>`.
+
+istack knows the session from `CLAUDE_CODE_SESSION_ID`, which Claude Code sets for the commands it runs. Where it is missing, the rule passes and says so. It doesn't see a second task before something is merged.
+
+## Light changes
+
+A changed word shouldn't take the steps of a payment. A pull request is light when every file it changes outside `docs/` is under a `light:` path in `harness/checks`, and none is a test or a guard. It passes the `review`, `kind`, `fix`, `feature`, `docs` and `session` rules without a word in its body. Every check still runs, and the `screens` and `guards` rules still hold.
+
+istack compares the files, so nobody can call their own change light. `harness/checks` is a guard, so a pull request that adds a `light:` path is never light itself. List only files that hold no logic. Without a `light:` line nothing is light.
+
 ## `istack merge`
 
 `istack merge <n>` is how a pull request reaches `main`. Run it in the checkout of the pull request's branch. It:
@@ -190,7 +209,18 @@ When it refuses, it prints `Not merged:` and what to do.
 istack prove go test ./internal/cart -run TestEmptyCart
 ```
 
-A test that passes with and without the fix proves nothing. `istack prove` runs the command with the fix. Then it takes everything but the tests back to where the branch left `main`, runs the command again, and puts the fix back. The test has to pass the first time and fail the second. Commit the fix and its test first. For a pull request that isn't based on `main`, name its base: `istack prove --base <branch> <command>`.
+A test that passes with and without the fix proves nothing. `istack prove` runs the command with the fix. Then it takes everything but the tests back to where the branch left `main`, runs the command again, and puts the fix back. The same test has to pass the first time and fail on its own check the second. Commit the fix and its test first.
+
+It says `not proved`, and why, when no test ran, when the code broke before the test started, and when the test failed because a function, a file or a table went away with the fix.
+
+| Option | When |
+|---|---|
+| `--since <commit>` | The code that is fixed is new on this branch. It takes the files back to that commit, the one before the fix, and not to `main`. |
+| `--failure '<text>'` | The bug is a crash, so the test stops before its own check: name words of the error. Or the command is none that istack can read. |
+
+It reads the results of `go test`, `vitest`, `jest` and `pytest`, called by name. `vitest` and `jest` must stand alone in the command, without `|` or `&&`. For any other command `--failure` is needed, and its text has to be in a test this branch changes. That is weaker: istack then knows what was printed, not which test ran.
+
+It can't judge the check itself. A test that expects 201 and gets 500 failed on its own check, whatever caused the 500, so read the failure it prints. For a pull request that isn't based on `main`, name its base: `istack prove --base <branch> <command>`.
 
 `istack merge` finds the proof by itself. When the test or the fix changes after that, prove it again. A change to a page under `docs/` doesn't count, unless the fix is only there.
 
@@ -226,6 +256,8 @@ Nothing updates by itself. A project that stays on an older version keeps workin
 | `fix` | 2 | has a title that starts with `fix` or `bugfix`, or from level 3 the kind `fix` | An `istack prove` that passed, or `No failing test: <why>`. |
 | `feature` | 3 | has the kind `feature` or a title that starts with `feat` or `feature`, and changes anything outside `docs/` | A test added or changed under `tests:`, or `No test: <why>`. And `Tried: <what you did in the running app, and what you saw>`, or `Not tried: <why>`. |
 | `spec` | 4 | adds a spec or takes one out of draft, or gives another page in `docs/` a spec's status line | [A run of the grilling skill](#grilled-specs) that named the spec, or `No grilling run: <where it ran, or why not>`. |
+| `docs` | 5 | changes anything outside `docs/` | A change to `docs/hot.md`, and for a feature to `docs/product.md` or a spec, or `Docs unchanged: <why>`. And `Decided in chat: nothing`, or `Decided in chat: <what, and the page that has it>` with that page changed. |
+| `session` | 5 | is a further task in a [session that already merged one](#one-task-per-session) | `Same session: <why>`. |
 | `guards` | 2 | changes a guard, deletes a test file, ends with fewer tests, or switches off a test or a lint rule | `Guards changed: <why>`. |
 
 ### Grilled specs
@@ -249,11 +281,14 @@ A page is a Markdown file under `docs/` or `.claude/skills/`, or `CLAUDE.md`, or
 - A file path in backticks, such as `` `docs/hot.md` ``, or a file imported with `@`, that doesn't exist.
 - A page under `docs/` that no index links to. An index is `docs/README.md` or the `README.md` of a folder under `docs/`. A spec must be linked from `docs/product.md`.
 - A feature whose status in `docs/product.md` disagrees with the `Status:` line of its spec.
+- At level 5, a feature in `docs/product.md` that `docs/roadmap.md` doesn't name in the same words. When its row says more than the name, the name is the part in bold or the text of the link.
 - A decision record whose status disagrees with the index in `docs/adr/README.md`, or two records with one number.
 - A decision log entry without a date.
 - A page in `docs/research/` or `docs/platforms/` without a `Checked:` date. After 180 days the date is a warning.
 - A `CLAUDE.md` over 10,000 characters, or a `docs/hot.md` over 3,000 characters or more than 14 days behind the newest commit.
 - A `{{BLANK}}` left from the template after setup.
+
+A `CLAUDE.md` over 9,700 characters is a warning, so there is time to make room.
 
 Problems fail the check. Warnings don't, because time passing must not block an unrelated change.
 
@@ -265,6 +300,7 @@ Problems fail the check. Warnings don't, because time passing must not block an 
 - A `SessionStart` hook in `.claude/settings.json` sets `core.hooksPath`, so a fresh clone gets the hooks in its first session.
 - At level 3, when `harness/checks` has a `format:` line, `.githooks/pre-commit` formats what is staged. The `istack` on the `PATH` has to know `istack format-staged`.
 - At level 3, `.claude/settings.json` runs `istack skill-used` on `PostToolUse` (matcher `Skill`) and on `UserPromptExpansion`.
+- At level 5, `.claude/settings.json` runs `istack one-task` on `UserPromptSubmit`.
 - The deny list in `.claude/settings.json` holds these ten rules, word for word:
 
 ```
@@ -339,6 +375,7 @@ A run of `grilling` or `grill-me` also holds the specs it named, as `"specs":["d
 | 2 | The `review`, `fix` and `guards` rules, `tests:`, the pre-commit hook, three deny rules for merges, checks that can skip, and short output. |
 | 3 | The `kind` and `feature` rules, `fix` by kind as well as by title, and two more guards in `istack doctor`: formatting at commit and the hooks that count skills. |
 | 4 | The `spec` rule. |
+| 5 | The `docs` and `session` rules, a guard in `istack doctor` for the `istack one-task` hook, and a roadmap that names every feature. |
 
 `istack update` brings a project the files a new level needs. Write the new level in `harness/checks` afterwards. From level 1, add a `tests:` line and a `guards:` line for the linter's settings too. Then run `istack doctor`: it names what is still missing.
 

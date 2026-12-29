@@ -11,6 +11,7 @@ import (
 
 	"github.com/irakli941/istack-cli/internal/cli"
 	"github.com/irakli941/istack-cli/internal/events"
+	"github.com/irakli941/istack-cli/internal/session"
 	"github.com/irakli941/istack-cli/internal/update"
 )
 
@@ -40,6 +41,7 @@ func run() int {
 		Args:     os.Args[1:],
 		Dir:      dir,
 		Project:  os.Getenv("CLAUDE_PROJECT_DIR"),
+		Session:  os.Getenv(session.Variable),
 		Version:  buildVersion(),
 		Program:  program,
 		Exec:     syscall.Exec,

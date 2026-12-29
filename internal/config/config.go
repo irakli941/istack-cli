@@ -19,9 +19,9 @@ const Path = "harness/checks"
 
 // The newest rules level this build knows. A rule that could fail a project that passes today
 // only ever ships as a new level, so updating istack never turns a project red.
-const maxLevel = 4
+const maxLevel = 5
 
-const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>", "screens: <path>", "tests: <path>", "guards: <path>" or "after <path>: <step>". A newer istack may know more lines: istack update`
+const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>", "screens: <path>", "tests: <path>", "guards: <path>", "light: <path>" or "after <path>: <step>". A newer istack may know more lines: istack update`
 
 // Check is one command a merge needs to pass.
 type Check struct {
@@ -44,6 +44,9 @@ type Config struct {
 	Tests   []string // test files, as git pathspecs
 	Guards  []string // files that hold a rule, such as the linter's settings
 	After   []After
+	// Files where a mistake loses no data and no money, such as wording. A pull request that changes
+	// nothing else takes a shorter way.
+	Light []string
 }
 
 var blank = regexp.MustCompile(`\{\{[A-Z_]+\}\}`)
@@ -117,6 +120,8 @@ func (c *Config) add(line string) error {
 		c.Tests = append(c.Tests, value)
 	case key == "guards":
 		c.Guards = append(c.Guards, value)
+	case key == "light":
+		c.Light = append(c.Light, value)
 	case len(words) > 1 && words[0] == "check":
 		name := strings.Join(words[1:], " ")
 		if c.Has(name) {

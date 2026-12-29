@@ -71,7 +71,7 @@ var missing = regexp.MustCompile(`(?i)` + strings.Join([]string{
 func readable(command string) *runner {
 	bare := quoted.ReplaceAllString(command, "x")
 	for i, r := range runners {
-		if r.call.MatchString(bare) && !(r.alone && joined.MatchString(bare)) {
+		if r.call.MatchString(bare) && (!r.alone || !joined.MatchString(bare)) {
 			return &runners[i]
 		}
 	}
@@ -134,7 +134,7 @@ func readGo(_, printed []byte) (report, error) {
 				said[key] = &strings.Builder{}
 			}
 			if !strings.HasPrefix(strings.TrimSpace(e.Output), "=== ") && !strings.HasPrefix(strings.TrimSpace(e.Output), "--- ") {
-				said[key].WriteString(e.Output)
+				_, _ = said[key].WriteString(e.Output)
 			}
 		case e.Action == "pass", e.Action == "fail":
 			ended = append(ended, e)

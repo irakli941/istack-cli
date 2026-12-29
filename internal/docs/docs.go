@@ -20,6 +20,7 @@ import (
 
 const (
 	claudeMax   = 10_000 // characters. Every session loads CLAUDE.md whole.
+	claudeNear  = 9_700  // characters. A rule or two still fits.
 	hotMax      = 3_000  // characters. Every session loads docs/hot.md whole too.
 	hotDays     = 14
 	checkedDays = 180    // facts from outside are looked up again after this
@@ -31,6 +32,7 @@ const (
 	indexPage   = "docs/README.md"
 	logPage     = "docs/decisions.md"
 	productPage = "docs/product.md"
+	roadmapPage = "docs/roadmap.md"
 	adrIndex    = "docs/adr/README.md"
 	specs       = "docs/specs/"
 	setupSkill  = ".claude/skills/start-project"
@@ -115,6 +117,7 @@ func Lint(fsys fs.FS, files []string, newestCommit, now time.Time) (Report, erro
 	s.pointers()
 	s.orphans()
 	s.features()
+	s.planned()
 	s.adrs()
 	s.logDates()
 	s.checkedDates(now)
@@ -346,6 +349,40 @@ func (s *site) features() {
 	}
 }
 
+var (
+	boldText = regexp.MustCompile(`\*\*(.+?)\*\*`)
+	marks    = regexp.MustCompile("[*_`:]")
+)
+
+// planned finds features that the roadmap doesn't name, from level 5 on. A feature gets into the
+// scope in a chat, and then nobody has said when it comes.
+func (s *site) planned() {
+	cfg, err := config.Parse(strings.NewReader(s.checks))
+	if err != nil || cfg.Level < 5 || s.text[roadmapPage] == "" {
+		return
+	}
+	flat := func(text string) string {
+		text = marks.ReplaceAllString(linkText.ReplaceAllString(text, "$1"), "")
+		return strings.ToLower(strings.Join(strings.Fields(text), " "))
+	}
+	roadmap := flat(s.prose[roadmapPage])
+	for _, row := range tableRows(s.prose[productPage], "Features") {
+		name := cell(row, 0)
+		if strings.Contains(name, "{{") {
+			continue
+		}
+		// A row can say more than the name, which is then in bold or the text of the link.
+		if m := boldText.FindStringSubmatch(name); m != nil {
+			name = m[1]
+		} else if m := featureLink.FindStringSubmatch(name); m != nil {
+			name = m[1]
+		}
+		if name = strings.Trim(flat(name), " ."); name != "" && !strings.Contains(roadmap, name) {
+			s.problem(productPage, "has the feature %q, which %s doesn't name. Say there in which phase it comes", name, roadmapPage)
+		}
+	}
+}
+
 func (s *site) adrs() {
 	indexRows := tableRows(s.prose[adrIndex], "Index")
 	byNumber := map[string]string{}
@@ -413,6 +450,9 @@ func (s *site) checkedDates(now time.Time) {
 
 func (s *site) sizes() {
 	s.size("CLAUDE.md", claudeMax, "Move detail to a page in docs/ and leave a line saying when to read it")
+	if length := utf8.RuneCountInString(s.text["CLAUDE.md"]); length > claudeNear && length <= claudeMax {
+		s.warning("CLAUDE.md", "%d characters, and %d is the limit. Move a rule about one part of the code to .claude/rules/ before the next one has no room", length, claudeMax)
+	}
 	if s.text[hotPage] == "" {
 		s.problem(hotPage, "is missing; every session starts from it")
 	}

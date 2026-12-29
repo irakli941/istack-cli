@@ -90,6 +90,16 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "istack one-task || true"
+          }
+        ]
+      }
+    ],
     "UserPromptExpansion": [
       {
         "hooks": [
