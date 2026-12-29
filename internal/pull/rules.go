@@ -176,12 +176,12 @@ func (c change) screens() (bool, string, error) {
 	return false, `add screenshots or "No screenshots: <why>" for ` + strings.Join(changed, ", "), nil
 }
 
-// review: someone read the change, and every finding has an answer.
 // foundNothing reports whether a review section says that the review ran and found nothing.
 func foundNothing(section string) bool {
 	return slices.ContainsFunc(noFindings.FindAllString(section, -1), func(line string) bool { return !notYet.MatchString(line) })
 }
 
+// review: someone read the change, and every finding has an answer.
 func (c change) review() (bool, string, error) {
 	outside, err := c.changed(anyChange, ".", ":(exclude)docs")
 	if err != nil {
