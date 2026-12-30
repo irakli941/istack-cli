@@ -476,6 +476,14 @@ func TestCheckScreens(t *testing.T) {
 		code, out := r.istack("check", "--pr", "7")
 		expect(t, code, out, cli.OK, "- pass screens: nothing people see changed")
 	})
+	t.Run("passes when only a test beside a screen changed", func(t *testing.T) {
+		r := pullRequest(t, "## Why")
+		r.write("harness/checks", passing+"screens: ui\ntests: *.test.txt\n")
+		r.write("ui/page.test.txt", "a test\n")
+		r.commit("a test")
+		code, out := r.istack("check", "--pr", "7")
+		expect(t, code, out, cli.OK, "- pass screens: nothing people see changed")
+	})
 	t.Run("passes when the project lists no screens", func(t *testing.T) {
 		r := pullRequest(t, "## Why")
 		r.write("harness/checks", passing)

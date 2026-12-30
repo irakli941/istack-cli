@@ -255,6 +255,12 @@ func (c change) screens() (bool, string, error) {
 		return true, "no screens listed in " + config.Path, nil
 	}
 	changed, err := c.changed(anyChange, c.cfg.Screens...)
+	if err == nil && len(changed) > 0 && len(c.cfg.Tests) > 0 {
+		// Nobody sees a test that lies beside its screen.
+		var tests []string
+		tests, err = c.changed(anyChange, c.cfg.Tests...)
+		changed = slices.DeleteFunc(changed, func(file string) bool { return slices.Contains(tests, file) })
+	}
 	switch {
 	case err != nil:
 		return false, "", err

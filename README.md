@@ -279,7 +279,7 @@ Nothing updates by itself. A project that stays on an older version keeps workin
 
 | Rule | Level | A pull request that | Needs |
 |---|---|---|---|
-| `screens` | 1 | changes something under a `screens:` path | A screenshot in its body, or `No screenshots: <why>`. |
+| `screens` | 1 | changes something under a `screens:` path that is no test | A screenshot in its body, or `No screenshots: <why>`. |
 | `review` | 2 | changes anything outside `docs/` | A `## Review` section that answers each finding: `- fixed: <what>`, `- later: <what, and where it is written down>` or `- dismissed: <what, and why>`. Or `No findings`. |
 | `kind` | 3 | changes anything outside `docs/` | A line `Kind: feature` (people can do something new), `Kind: fix` (something worked wrong) or `Kind: other`. More than one can fit: `Kind: feature, fix`. |
 | `fix` | 2 | has a title that starts with `fix` or `bugfix`, or from level 3 the kind `fix` | An `istack prove` that passed, or `No failing test: <why>`. |
