@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 )
@@ -140,13 +141,19 @@ func (t *Turn) Hold(ctx context.Context) error {
 	return err
 }
 
-// Release gives the turn back, also when the merge was stopped.
-func (t *Turn) Release(ctx context.Context) error {
+// Release gives the turn back, also when the merge was stopped. ended says how it went, such as
+// Done, and why says more when there is more to say.
+func (t *Turn) Release(ctx context.Context, ended, why string) error {
 	t.stop()
 	<-t.done
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	err := write(ctx, t.root, "Done: "+t.me.What, func(p Page) (map[string]string, error) {
+	said := ended + ": " + t.me.What
+	if why != "" {
+		first, rest, _ := strings.Cut(why, "\n")
+		said = strings.TrimSpace(said + ": " + first + "\n\n" + rest)
+	}
+	err := write(ctx, t.root, said, func(p Page) (map[string]string, error) {
 		if now, err := p.turn(ctx); err != nil {
 			return nil, err
 		} else if now.ID != t.me.ID {

@@ -20,20 +20,26 @@ import (
 	"github.com/irakli941/istack-cli/internal/update"
 )
 
-// fakeRelease is the GitHub CLI over one release, kept as files: its tag, its archive, and
-// "verified" when the release workflow built it.
+// fakeRelease is the GitHub CLI over one release, kept as files: its tag, its archive,
+// "verified" when the release workflow built it, and "forbidden" when GitHub may not be read. As in
+// a Claude Code session in the cloud, it has no "gh release download", which uses GraphQL.
 func fakeRelease(dir string, args []string) int {
 	tag, _ := os.ReadFile(filepath.Join(dir, "tag"))
 	line := strings.Join(args, " ")
 	archive := fmt.Sprintf("istack_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	const api = "api --hostname github.com "
+	if _, err := os.Stat(filepath.Join(dir, "forbidden")); err == nil {
+		fmt.Fprintln(os.Stderr, "gh: this session may not read it (HTTP 403)")
+		return 1
+	}
 	switch {
-	case line == "release view -R github.com/irakli941/istack-cli --json tagName --jq .tagName" && len(tag) > 0:
-		fmt.Println(string(tag))
+	case line == api+"repos/irakli941/istack-cli/releases/latest" && len(tag) > 0:
+		fmt.Printf(`{"tag_name": %q, "assets": [{"id": 1, "name": "checksums.txt"}, {"id": 2, "name": %q}]}`, tag, archive)
 		return 0
-	case strings.HasPrefix(line, "release download "+string(tag)+" -R github.com/irakli941/istack-cli --pattern "+archive+" --dir "):
+	case line == api+"--header Accept: application/octet-stream repos/irakli941/istack-cli/releases/assets/2":
 		data, err := os.ReadFile(filepath.Join(dir, "archive"))
 		if err == nil {
-			err = os.WriteFile(filepath.Join(args[len(args)-1], archive), data, 0o600)
+			_, err = os.Stdout.Write(data)
 		}
 		if err == nil {
 			return 0
@@ -549,6 +555,24 @@ func TestUpdateProgram(t *testing.T) {
 			expect(t, code, out, cli.OK, "This project has every file of istack "+version)
 			if got := installed(t, u); got != old || u.execs != nil {
 				t.Errorf("the program is %q and started %v", got, u.execs)
+			}
+		})
+	}
+
+	for cloud, want := range map[string]string{
+		"true": "attach irakli941/istack-cli to it with push access, then run istack update again",
+		"":     "can't ask GitHub for the latest release",
+	} {
+		t.Run("says what a session without access has to attach, in the cloud="+cloud, func(t *testing.T) {
+			t.Setenv("CLAUDE_CODE_REMOTE", cloud)
+			u := newUpdating(t)
+			if err := os.WriteFile(filepath.Join(u.release, "forbidden"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, out := u.update("v0.3.0")
+			expect(t, code, out, cli.Error, want, "HTTP 403")
+			if cloud == "" && strings.Contains(out, "attach") {
+				t.Errorf("there is nothing to attach here:\n%s", out)
 			}
 		})
 	}

@@ -226,6 +226,7 @@ It works in a Claude Code session in the cloud too. It asks GitHub through `gh a
 What every machine has to know is kept in a branch of its own on GitHub, `istack-ledger`: whose turn it is to merge, and which files passed. It holds no code and shares no history with `main`. Don't merge or delete it.
 
 - One machine merges at a time. It gives a sign of life every 2 minutes. One that was silent for 10 minutes, such as a laptop that slept, loses its turn, and finds that out before it merges.
+- The branch's commits tell how each merge ended: `Done`, or `Not merged` and why. `Ended` means that a fault came after GitHub was asked to merge, so look at the pull request. An `istack` up to v0.9.1 wrote `Done` every time.
 - A pass counts everywhere, named by the exact files it covers. One where a check skipped itself counts only on the machine it ran on. What passed on Linux counts on a Mac, so a fault that only a Mac shows is not found by a merge that uses such a pass.
 - An `istack prove` that passed counts everywhere too, for 30 days.
 - Whoever can push to the repository can write there. The branch stops accidents, not intent.
@@ -257,7 +258,7 @@ It can't judge the check itself. A test that expects 201 and gets 500 failed on 
 
 One command, run in a project, brings both parts of istack to the latest release:
 
-1. **The program.** It downloads the release and replaces itself. It first checks with `gh attestation verify` that this repository's release workflow built the file from that release's tag.
+1. **The program.** It downloads the release and replaces itself. It first checks with `gh attestation verify` that this repository's release workflow built the file from that release's tag. In a Claude Code session in the cloud, attach `irakli941/istack-cli` with push access first. When GitHub refuses, `istack update` says so.
 2. **The project's files:** the rules in `CLAUDE.md`, the skills, the git hooks, the settings, and the pages under `docs/` that came from the [template](https://github.com/irakli941/istack). Each release names one commit of the template, and that is what a project gets.
 
 The files arrive in a [worktree](https://git-scm.com/docs/git-worktree) beside the project, `../my-app-worktrees/istack-v0.3.0`, on a branch that starts from the newest `main`. The folder you work in is not touched, so you can update in the middle of something else. Nothing is committed, so `git diff HEAD` there shows the whole change. It then goes through a pull request and `istack merge` like any other.
