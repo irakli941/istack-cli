@@ -360,6 +360,41 @@ func TestMerge(t *testing.T) {
 		expect(t, code, out, cli.OK, "Another merge of this repository is going on. Waiting for my turn...\n", "Merged PR 7")
 	})
 
+	const unanswered = "## Review\n- fixed, found while testing: the total\n"
+	t.Run("names a review line without an answer before the checks run", func(t *testing.T) {
+		p := newRequest(t)
+		p.write("harness/checks", strings.Replace(level2, "check test: true", "check test: echo THE-CHECK-RAN", 1))
+		p.set("body", unanswered+"Guards changed: to test it\n")
+		p.push("a check that shows it ran")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "- review: a finding has no answer yet")
+		if strings.Contains(out, "lint") {
+			t.Errorf("the checks ran first\n%s", out)
+		}
+	})
+	t.Run("names a broken rule before it waits for another merge", func(t *testing.T) {
+		p := newRequest(t)
+		if err := os.MkdirAll(p.path(".git/istack"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		lock, err := os.Create(p.path(".git/istack/merge.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		// Lets go in the end, so a merge that waits first fails the test and doesn't hang it.
+		time.AfterFunc(20*time.Second, func() { _ = lock.Close() })
+		p.set("body", unanswered)
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "- review: a finding has no answer yet")
+		if strings.Contains(out, "Waiting for my turn") {
+			t.Errorf("waited first\n%s", out)
+		}
+	})
+
 	refusals := []struct {
 		name   string
 		damage func(p *request)

@@ -48,17 +48,18 @@ func refuse(format string, args ...any) error { return RefusedError{fmt.Sprintf(
 // Run merges pull request o.PR. It returns a RefusedError when the pull request is not ready.
 func Run(ctx context.Context, o check.Options) error {
 	// Two merges at once would each check a main the other is about to change.
-	turn, err := takeTurn(ctx, o.Root, o.Stdout)
+	turn, err := takeTurn(ctx, o.Root, o.Stdout, func() error {
+		_, err := allowed(ctx, o)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	defer turn.Close()
 
-	request, err := ready(ctx, o)
+	// Also after a wait: the other merge moved the base, and the pull request may have changed.
+	request, err := allowed(ctx, o)
 	if err != nil {
-		return err
-	}
-	if err := allowed(ctx, o, request); err != nil {
 		return err
 	}
 	for range maxTries {
@@ -210,21 +211,22 @@ func ready(ctx context.Context, o check.Options) (pull.Request, error) {
 	return request, nil
 }
 
-// allowed holds the branch to the rules as it is, before the base comes in. So a refusal leaves the
+// allowed reads the pull request and holds the branch to the rules as it is, before the base comes in. So a refusal leaves the
 // branch untouched, and nobody settles a clash first to hear about a missing line afterwards.
-func allowed(ctx context.Context, o check.Options, request pull.Request) error {
-	if _, err := git.Fetch(ctx, o.Root, request.Base); err != nil {
-		return err
+func allowed(ctx context.Context, o check.Options) (pull.Request, error) {
+	request, err := ready(ctx, o)
+	if err != nil {
+		return pull.Request{}, err
 	}
 	cfg, err := config.Load(o.Root)
 	if err != nil {
-		return err
+		return pull.Request{}, err
 	}
 	verdicts, err := pull.Rules(ctx, o.Root, cfg, request, o.Events, o.Session)
 	if err != nil {
-		return err
+		return pull.Request{}, err
 	}
-	return broken(verdicts)
+	return request, broken(verdicts)
 }
 
 func broken(verdicts []pull.Verdict) error {
@@ -407,8 +409,9 @@ func withProof(body, proof string) string {
 }
 
 // takeTurn waits until no other merge of this repository is going on. The system lets go of the
-// lock when the process ends, however it ends.
-func takeTurn(ctx context.Context, root string, out io.Writer) (io.Closer, error) {
+// lock when the process ends, however it ends. Before it waits it asks worthIt, because a pull
+// request that would be refused should hear so now and not minutes later.
+func takeTurn(ctx context.Context, root string, out io.Writer, worthIt func() error) (io.Closer, error) {
 	folder, err := git.Keep(ctx, root)
 	if err != nil {
 		return nil, err
@@ -427,6 +430,10 @@ func takeTurn(ctx context.Context, root string, out io.Writer) (io.Closer, error
 			return nil, fmt.Errorf("can't lock %s: %w", file.Name(), err)
 		}
 		if !told {
+			if err := worthIt(); err != nil {
+				_ = file.Close()
+				return nil, err
+			}
 			fmt.Fprintln(out, "Another merge of this repository is going on. Waiting for my turn...")
 		}
 		select {
