@@ -429,6 +429,8 @@ func TestDoubledLines(t *testing.T) {
 	}{
 		{"one line twice, changed", "- " + line + "No screens.\n- " + line + "Screens too.\n", 1},
 		{"one step twice, under other numbers", "1. " + line + "\n2. " + line + "More.\n", 1},
+		{"one page twice, in other words", "- [Cleaning](https://x.test/cleaning.md), ready.\n- [Cleaning and tasks](https://x.test/cleaning.md): with screens.\n", 1},
+		{"two parts of one page", "- [Moving](https://x.test/bills.md#1-moving): built.\n- [Splitting](https://x.test/bills.md#2-splitting): next.\n", 0},
 		{"lines about one thing", "- Bookings: the data is built.\n- Bookings: the screens are next.\n", 0},
 		{"short lines", "- Bookings\n- Bookings\n", 0},
 	} {

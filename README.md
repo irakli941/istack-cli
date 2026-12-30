@@ -262,6 +262,7 @@ Nothing updates by itself. A project that stays on an older version keeps workin
 | `docs` | 5 | changes anything outside `docs/` | A change to `docs/hot.md`, and for a feature to `docs/product.md` or a spec, or `Docs unchanged: <why>`. And `Decided in chat: nothing`, or `Decided in chat: <what, and the page that has it>` with that page changed. |
 | `session` | 5 | is a further task in a [session that already merged one](#one-task-per-session) | `Same session: <why>`. |
 | `conflicts` | 1 | adds git's conflict marks, such as `<<<<<<< HEAD`, to any file | Them settled, or `Conflict marks kept: <why>`. |
+| `doubled` | 1 | leaves two list lines in `docs/hot.md` that begin with the same link or the same 30 characters, where `main` has one | One line that is true now. |
 | `guards` | 2 | changes a guard, deletes a test file, ends with fewer tests, or switches off a test or a lint rule | `Guards changed: <why>`. |
 
 ### Grilled specs
@@ -373,7 +374,7 @@ A run of `grilling` or `grill-me` also holds the specs it named, as `"specs":["d
 
 ## Updates never fail a passing project
 
-`harness/checks` starts with a level, such as `istack: 2`. A rule that could fail a project that passes today ships as a new level, and a project moves to it when it updates its files. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. The one exception is the `conflicts` rule, which holds at every level: a merge with conflict marks in it isn't finished. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
+`harness/checks` starts with a level, such as `istack: 2`. A rule that could fail a project that passes today ships as a new level, and a project moves to it when it updates its files. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. The exceptions are the `conflicts` and `doubled` rules, which hold at every level: a merge that left both sides standing isn't finished. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
 
 | Level | Adds |
 |---|---|

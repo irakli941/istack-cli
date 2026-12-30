@@ -421,7 +421,7 @@ func TestMerge(t *testing.T) {
 			p.write("src/code.txt", "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> origin/main\n")
 			p.push("settle main")
 		}, "- conflicts: git's conflict marks (<<<<<<<) were added in src/code.txt. Settle them"},
-		{"a pull request that is merged", func(p *request) { p.set("state", "MERGED") }, "PR 7 is merged"},
+		{"a pull request that is merged", func(p *request) { p.set("state", "MERGED") }, "PR 7 is in main already, so there is nothing left to merge"},
 		{"a draft", func(p *request) { p.set("isDraft", true) }, "PR 7 is a draft"},
 		{"a pull request from a fork", func(p *request) { p.set("isCrossRepository", true) }, "comes from a fork"},
 		{"a pull request on top of another", func(p *request) { p.set("baseRefName", "parent") }, "PR 7 would go into parent and never reach main. Merge that one first, then: gh pr edit 7 --base main"},
@@ -486,6 +486,23 @@ func TestMerge(t *testing.T) {
 		code, out := p.istack("merge", "7")
 		expect(t, code, out, cli.OK, "Merged PR 7")
 	})
+	t.Run("refuses a line of docs/hot.md that main and the branch both changed", func(t *testing.T) {
+		p := newRequest(t)
+		p.write(".gitattributes", "docs/hot.md merge=union\n")
+		p.write("docs/hot.md", "- [Bills](specs/bills.md): part 1 is built.\n")
+		p.set("body", ready)
+		p.push("a page every branch changes")
+		p.git("push", "--quiet", "origin", "work:main")
+		p.mainMoves("docs/hot.md", "- [Bills](specs/bills.md): part 2 is built.\n")
+		p.write("docs/hot.md", "- [Bills](specs/bills.md): part 1 is built, with extras.\n")
+		p.push("extras")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "- doubled: docs/hot.md has two lines about one thing", `"[Bills](specs/bills.md): part `)
+		p.write("docs/hot.md", "- [Bills](specs/bills.md): part 2 is built, with extras.\n")
+		p.push("one line")
+		code, out = p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Merged PR 7")
+	})
 	for _, args := range [][]string{{"merge"}, {"merge", "x"}, {"merge", "0"}, {"merge", "7", "8"}} {
 		t.Run("refuses "+strings.Join(args, " "), func(t *testing.T) {
 			code, out := newRepo(t).istack(args...)
@@ -510,6 +527,7 @@ func TestPullRequestRules(t *testing.T) {
 		{"no findings yet", func(p *request) { p.set("body", "## Review\nNo findings yet, still to run\n") }, "- FAIL review: run /code-review"},
 		{"no findings, after the number of rounds", func(p *request) { p.set("body", "## Review\none round: no findings.\n") }, "- pass review"},
 		{"no findings, and where from", func(p *request) { p.set("body", "## Review\nNo findings from `/code-review` (low) on this branch.\n") }, "- pass review"},
+		{"no findings, and how many rounds", func(p *request) { p.set("body", "## Review\nNo findings in one round of `/code-review`.\n") }, "- pass review"},
 		{"no findings from it yet", func(p *request) { p.set("body", "## Review\nNo findings from `/code-review` yet\n") }, "- FAIL review: run /code-review"},
 		{"no findings, but not run", func(p *request) { p.set("body", "## Review\nnot run: no findings\n") }, "- FAIL review: run /code-review"},
 		{"no findings, with a word about it", func(p *request) { p.set("body", "## Review\n- No findings: two passes.\n") }, "- pass review"},

@@ -791,7 +791,7 @@ func TestEvents(t *testing.T) {
 		r.write("ui/page.txt", "after\n")
 		r.commit("change the page")
 		r.istack("check", "--pr", "7")
-		want := events.Event{Command: "check", Check: "screens", Result: events.Fail, Reason: `add screenshots or "No screenshots: <why>" for ui/page.txt`}
+		want := events.Event{Command: "check", Check: "screens", Result: events.Fail, Reason: `add screenshots or "No screenshots: <why>" for ui/page.txt. A screenshot is ![what it shows](link) or <img src="link">, and not only a file name`}
 		closing := events.Event{Command: "check", Result: events.Fail, Reason: "screens failed"}
 		if got := r.logged(); len(got) != 4 || got[2] != want || got[3] != closing {
 			t.Errorf("logged %+v, want two checks, %+v and %+v", got, want, closing)

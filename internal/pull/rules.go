@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/irakli941/istack-cli/internal/config"
+	"github.com/irakli941/istack-cli/internal/docs"
 	"github.com/irakli941/istack-cli/internal/events"
 	"github.com/irakli941/istack-cli/internal/git"
 	"github.com/irakli941/istack-cli/internal/prove"
@@ -141,7 +142,33 @@ func Rules(ctx context.Context, root string, cfg config.Config, r Request, log e
 	if marked != nil {
 		verdicts = append(verdicts, Verdict{"conflicts", marksKept.MatchString(c.text), `git's conflict marks (<<<<<<<) were added in ` + strings.Join(marked, ", ") + `. Settle them, or write "Conflict marks kept: <why>" in the PR body`})
 	}
+	doubled, err := c.doubled()
+	if err != nil {
+		return nil, err
+	}
+	if len(doubled) > 0 {
+		verdicts = append(verdicts, Verdict{"doubled", false, `docs/hot.md has two lines about one thing, which git leaves when two branches change one line. Make them one that is true now, and commit. The second begins with "` + strings.Join(doubled, `", "`) + `"`})
+	}
 	return verdicts, nil
+}
+
+// doubled finds lines of docs/hot.md that begin like another one and didn't on the base.
+func (c change) doubled() ([]string, error) {
+	const hot = "docs/hot.md"
+	changed, err := c.changed("AMRT", hot)
+	if err != nil || len(changed) == 0 {
+		return nil, err
+	}
+	now, err := git.Output(c.ctx, c.root, "show", "HEAD:"+hot)
+	if err != nil {
+		return nil, err
+	}
+	before, err := git.Output(c.ctx, c.root, "show", c.base+":"+hot)
+	if err != nil {
+		before = "" // The page is new.
+	}
+	old := docs.Doubled(before)
+	return slices.DeleteFunc(docs.Doubled(now), func(start string) bool { return slices.Contains(old, start) }), nil
 }
 
 // marked lists the files in which the pull request adds more of git's conflict marks than it
@@ -211,7 +238,7 @@ func (c change) screens() (bool, string, error) {
 	case picture.MatchString(c.text):
 		return true, "shown or explained in the PR body", nil
 	}
-	return false, `add screenshots or "No screenshots: <why>" for ` + strings.Join(changed, ", "), nil
+	return false, `add screenshots or "No screenshots: <why>" for ` + strings.Join(changed, ", ") + ". A screenshot is ![what it shows](link) or <img src=\"link\">, and not only a file name", nil
 }
 
 // foundNothing reports whether a review section says that the review ran and found nothing.

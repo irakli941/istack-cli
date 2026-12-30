@@ -486,21 +486,39 @@ func (s *site) sizes() {
 
 var listLine = regexp.MustCompile(`(?m)^(?:[-*+]|\d+[.)])[ \t]+(.+)$`)
 
-// doubled finds lines of docs/hot.md that begin alike. git keeps both when two branches changed the
-// same line, and only one of them is still true.
-func (s *site) doubled() {
+// The page a line is about, when it begins with a link to it.
+var firstLink = regexp.MustCompile(`^(?:\*\*)?\[[^\]]*\]\(([^)\s]+)`)
+
+// Doubled returns the start of each list line that begins like an earlier one: with the same link,
+// or the same words. git keeps both when two branches changed one line of docs/hot.md, and only
+// one of them is still true.
+func Doubled(text string) []string {
 	const alike = 30 // characters. Less, and two lines about one command look the same.
 	seen := map[string]bool{}
-	for _, m := range listLine.FindAllStringSubmatch(s.prose[hotPage], -1) {
+	var doubled []string
+	for _, m := range listLine.FindAllStringSubmatch(withoutFences(text), -1) {
 		start := []rune(m[1])
-		if len(start) < alike {
-			continue
+		var keys []string
+		if len(start) >= alike {
+			start = start[:alike]
+			keys = append(keys, string(start))
 		}
-		key := string(start[:alike])
-		if seen[key] {
-			s.warning(hotPage, `two lines begin with "%s". When both came together in a merge, make them one that is true now`, key)
+		if link := firstLink.FindStringSubmatch(m[1]); link != nil {
+			keys = append(keys, "link "+link[1])
 		}
-		seen[key] = true
+		if slices.ContainsFunc(keys, func(key string) bool { return seen[key] }) {
+			doubled = append(doubled, string(start))
+		}
+		for _, key := range keys {
+			seen[key] = true
+		}
+	}
+	return doubled
+}
+
+func (s *site) doubled() {
+	for _, start := range Doubled(s.text[hotPage]) {
+		s.warning(hotPage, `"%s…" begins like a line above it. When both came together in a merge, make them one that is true now`, start)
 	}
 }
 

@@ -115,7 +115,7 @@ func try(ctx context.Context, o check.Options, request pull.Request) (merged boo
 	if merged, err = land(ctx, o, request, strings.Join(lines, "\n")); !merged || err != nil || !finished {
 		return merged, err
 	}
-	fmt.Fprintln(o.Stdout, "\nThis session's task is merged. Say so to the person, and leave the next task to a fresh session (one task per session)")
+	fmt.Fprintln(o.Stdout, "\nThis session's task is merged. Say so to the person, and leave the next task to a fresh session (one task per session). When the person gave this session more than one, go on, and write \"Same session: <why>\" in the next pull request")
 	// The merge is done, whatever becomes of the note about it.
 	if err := session.Record(ctx, o.Root, o.Session, o.PR); err != nil {
 		fmt.Fprintf(o.Stderr, "could not note that this session finished a task: %v\n", err)
@@ -187,6 +187,8 @@ func ready(ctx context.Context, o check.Options) (pull.Request, error) {
 	switch {
 	case err != nil:
 		return pull.Request{}, err
+	case request.State == "MERGED":
+		return pull.Request{}, refuse("PR %d is in %s already, so there is nothing left to merge. Commits made after that need a new pull request", o.PR, request.Base)
 	case request.State != "OPEN":
 		return pull.Request{}, refuse("PR %d is %s", o.PR, strings.ToLower(request.State))
 	case request.Draft:
