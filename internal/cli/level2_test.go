@@ -18,6 +18,7 @@ import (
 
 	"github.com/irakli941/istack-cli/internal/cli"
 	"github.com/irakli941/istack-cli/internal/events"
+	"github.com/irakli941/istack-cli/internal/git"
 )
 
 // fakeGitHub is the GitHub CLI over a bare repository and one pull request kept in a file. It
@@ -360,6 +361,68 @@ func TestMerge(t *testing.T) {
 		expect(t, code, out, cli.OK, "Another merge of this repository is going on. Waiting for my turn...\n", "Merged PR 7")
 	})
 
+	t.Run("waits for another merge in the same checkout before it reads anything", func(t *testing.T) {
+		p := newRequest(t)
+		lock, err := os.Create(p.path(".git/istack-merge.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		// The files the other merge is bringing in.
+		p.write("theirs.txt", "half merged\n")
+		time.AfterFunc(2*time.Second, func() {
+			_ = os.Remove(p.path("theirs.txt"))
+			_ = lock.Close()
+		})
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Waiting for my turn...\n", "Merged PR 7")
+	})
+	t.Run("holds a branch to the rules that main has now", func(t *testing.T) {
+		p := newRequest(t)
+		p.write("ui/page.txt", "new\n")
+		p.push("a page")
+		p.mainMoves("harness/checks", strings.Replace(level2, "screens: ui\n", "", 1))
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "- pass screens: no screens listed", "Merged PR 7")
+	})
+
+	const unanswered = "## Review\n- fixed, found while testing: the total\n"
+	t.Run("names a review line without an answer before the checks run", func(t *testing.T) {
+		p := newRequest(t)
+		p.write("harness/checks", strings.Replace(level2, "check test: true", "check test: echo THE-CHECK-RAN", 1))
+		p.set("body", unanswered+"Guards changed: to test it\n")
+		p.push("a check that shows it ran")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "- review: a finding has no answer yet")
+		if strings.Contains(out, "lint") {
+			t.Errorf("the checks ran first\n%s", out)
+		}
+	})
+	t.Run("names a broken rule before it waits for another merge", func(t *testing.T) {
+		p := newRequest(t)
+		if err := os.MkdirAll(p.path(".git/istack"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		lock, err := os.Create(p.path(".git/istack/merge.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		// Lets go in the end, so a merge that waits first fails the test and doesn't hang it.
+		time.AfterFunc(20*time.Second, func() { _ = lock.Close() })
+		p.set("body", unanswered)
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "- review: a finding has no answer yet")
+		if strings.Contains(out, "Waiting for my turn") {
+			t.Errorf("waited first\n%s", out)
+		}
+	})
+
 	refusals := []struct {
 		name   string
 		damage func(p *request)
@@ -382,7 +445,11 @@ func TestMerge(t *testing.T) {
 		}, "these files are not committed"},
 		{"a merge that GitHub only queued", func(p *request) { p.set("fakeQueue", true) }, "GitHub put PR 7 in its merge queue"},
 		{"a pull request without a review", func(p *request) { p.set("body", "## Why\nx") }, "- review: run /code-review, then answer each finding"},
-		{"a pull request that is merged", func(p *request) { p.set("state", "MERGED") }, "PR 7 is merged"},
+		{"conflict marks left in a file", func(p *request) {
+			p.write("src/code.txt", "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> origin/main\n")
+			p.push("settle main")
+		}, "- conflicts: git's conflict marks (<<<<<<<) were added in src/code.txt. Settle them"},
+		{"a pull request that is merged", func(p *request) { p.set("state", "MERGED") }, "PR 7 is in main already, so there is nothing left to merge"},
 		{"a draft", func(p *request) { p.set("isDraft", true) }, "PR 7 is a draft"},
 		{"a pull request from a fork", func(p *request) { p.set("isCrossRepository", true) }, "comes from a fork"},
 		{"a pull request on top of another", func(p *request) { p.set("baseRefName", "parent") }, "PR 7 would go into parent and never reach main. Merge that one first, then: gh pr edit 7 --base main"},
@@ -397,12 +464,12 @@ func TestMerge(t *testing.T) {
 			p.write("clash.txt", "ours\n")
 			p.push("clash")
 		}, "main and this branch change the same lines. Run: git merge origin/main"},
-		{"a conflict with main, and names the broken rules with it", func(p *request) {
+		{"a broken rule before it looks at the conflict with main", func(p *request) {
 			p.mainMoves("clash.txt", "theirs\n")
 			p.write("clash.txt", "ours\n")
 			p.push("clash")
 			p.set("body", "")
-		}, "clash.txt\n\nAlso, the pull request is not ready\n- review: run /code-review"},
+		}, "Not merged: the pull request is not ready\n- review: run /code-review"},
 		{"a check that failed on GitHub", func(p *request) {
 			p.set("statusCheckRollup", []any{map[string]any{"name": "build", "status": "COMPLETED", "conclusion": "FAILURE"}, map[string]any{"context": "deploy", "state": "SUCCESS"}})
 		}, "GitHub's own checks failed: build"},
@@ -428,6 +495,55 @@ func TestMerge(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a broken rule leaves the branch as it was when main is ahead", func(t *testing.T) {
+		p := newRequest(t)
+		p.mainMoves("src/theirs.txt", "theirs\n")
+		p.set("body", "")
+		before := p.git("rev-parse", "HEAD")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "- review: run /code-review")
+		if after := p.git("rev-parse", "HEAD"); after != before {
+			t.Errorf("the branch moved from %s to %s", before, after)
+		}
+	})
+	t.Run("takes conflict marks that are explained", func(t *testing.T) {
+		p := newRequest(t)
+		p.write("src/code.txt", "<<<<<<< HEAD\n")
+		p.push("an example")
+		p.set("body", ready+"Conflict marks kept: a test reads them\n")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Merged PR 7")
+	})
+	t.Run("refuses a line of docs/hot.md that main and the branch both changed", func(t *testing.T) {
+		p := newRequest(t)
+		p.write(".gitattributes", "docs/hot.md merge=union\n")
+		p.write("docs/hot.md", "- [Bills](specs/bills.md): part 1 is built.\n")
+		p.set("body", ready)
+		p.push("a page every branch changes")
+		p.git("push", "--quiet", "origin", "work:main")
+		p.mainMoves("docs/hot.md", "- [Bills](specs/bills.md): part 2 is built.\n")
+		p.write("docs/hot.md", "- [Bills](specs/bills.md): part 1 is built, with extras.\n")
+		p.push("extras")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "- doubled: docs/hot.md has two lines about one thing", `"[Bills](specs/bills.md): part `)
+		p.write("docs/hot.md", "- [Bills](specs/bills.md): part 2 is built, with extras.\n")
+		p.push("one line")
+		code, out = p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Merged PR 7")
+	})
+	t.Run("takes a branch with doubled lines that main has settled since", func(t *testing.T) {
+		p := newRequest(t)
+		const one, two = "- [Bills](specs/bills.md): part 1 is built.\n", "- [Bills](specs/bills.md): part 2 is built.\n"
+		const between = "\nWords between them.\n\nMore words.\n\n"
+		p.write("docs/hot.md", one+between+two+between+"The end.\n")
+		p.push("two lines about one thing")
+		p.git("push", "--quiet", "origin", "work:main")
+		p.mainMoves("docs/hot.md", between+two+between+"The end.\n")
+		p.write("docs/hot.md", one+between+two+between+"The end, for now.\n")
+		p.push("another line")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Merged PR 7")
+	})
 	for _, args := range [][]string{{"merge"}, {"merge", "x"}, {"merge", "0"}, {"merge", "7", "8"}} {
 		t.Run("refuses "+strings.Join(args, " "), func(t *testing.T) {
 			code, out := newRepo(t).istack(args...)
@@ -451,6 +567,12 @@ func TestPullRequestRules(t *testing.T) {
 		{"a numbered finding without an answer", func(p *request) { p.set("body", "## Review\nNo findings\n1. a crash\n") }, "- FAIL review: a finding has no answer yet"},
 		{"no findings yet", func(p *request) { p.set("body", "## Review\nNo findings yet, still to run\n") }, "- FAIL review: run /code-review"},
 		{"no findings, after the number of rounds", func(p *request) { p.set("body", "## Review\none round: no findings.\n") }, "- pass review"},
+		{"no findings, and where from", func(p *request) { p.set("body", "## Review\nNo findings from `/code-review` (low) on this branch.\n") }, "- pass review"},
+		{"no findings, and how many rounds", func(p *request) { p.set("body", "## Review\nNo findings in one round of `/code-review`.\n") }, "- pass review"},
+		{"no findings from it yet", func(p *request) { p.set("body", "## Review\nNo findings from `/code-review` yet\n") }, "- FAIL review: run /code-review"},
+		{"no findings yet, as a list item", func(p *request) { p.set("body", "## Review\n- No findings from `/code-review` yet\n") }, "- FAIL review: a finding has no answer yet"},
+		{"no findings, before a sentence that it did not run", func(p *request) { p.set("body", "## Review\nNo findings. Not run yet\n") }, "- FAIL review: run /code-review"},
+		{"no findings, and something else that is not done yet", func(p *request) { p.set("body", "## Review\nNo findings. The new page is not linked yet.\n") }, "- pass review"},
 		{"no findings, but not run", func(p *request) { p.set("body", "## Review\nnot run: no findings\n") }, "- FAIL review: run /code-review"},
 		{"no findings, with a word about it", func(p *request) { p.set("body", "## Review\n- No findings: two passes.\n") }, "- pass review"},
 		{"an empty review", func(p *request) { p.set("body", "## Review\n\n## Next\n- fixed: x") }, "- FAIL review: run /code-review"},
@@ -594,6 +716,29 @@ func TestProve(t *testing.T) {
 		p.push("a later commit")
 		code, out = p.istack("merge", "7")
 		expect(t, code, out, cli.OK, "- pass fix: without the fix, `"+test+"` fails")
+	})
+	t.Run("waits for a place like a check does", func(t *testing.T) {
+		p := fixed(t)
+		other, err := net.Listen("tcp", "127.0.0.1:"+os.Getenv("ISTACK_PLACES"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(300*time.Millisecond, func() { _ = other.Close() })
+		code, out := p.istack("prove", "--failure", "bug", test)
+		expect(t, code, out, cli.OK, "Waiting for a place...\n> with the fix", "proved: ")
+	})
+	t.Run("proves nothing about a branch that moved on while it waited", func(t *testing.T) {
+		p := fixed(t)
+		other, err := net.Listen("tcp", "127.0.0.1:"+os.Getenv("ISTACK_PLACES"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(2*time.Second, func() {
+			_, _ = git.Output(context.Background(), p.dir, "commit", "--quiet", "--allow-empty", "--message", "more")
+			_ = other.Close()
+		})
+		code, out := p.istack("prove", "--failure", "bug", test)
+		expect(t, code, out, cli.Error, "Waiting for a place...", "got new commits while istack waited")
 	})
 	t.Run("keeps the proof when only docs/ changes after it", func(t *testing.T) {
 		p := fixed(t)

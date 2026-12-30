@@ -357,7 +357,18 @@ func TestCheck(t *testing.T) {
 		}
 		time.AfterFunc(300*time.Millisecond, func() { _ = other.Close() })
 		code, out := r.istack("check")
-		expect(t, code, out, cli.OK, "Other check runs are going on this machine. Waiting for a place...\n", "- pass test")
+		expect(t, code, out, cli.OK, "Other istack runs are testing on this machine. Waiting for a place...\nThe checks run in this folder now. Run and change nothing else in it until they are done\n", "- pass test")
+	})
+	t.Run("says what else was busy when a check fails", func(t *testing.T) {
+		r := newRepo(t)
+		r.write("harness/checks", "istack: 1\ncheck lint: true\ncheck test: false\n")
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\necho '99999.0 /usr/bin/node'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		code, out := r.istack("check")
+		expect(t, code, out, cli.Failed, "cores busy right after it: node. If a time limit ran out", "- FAIL test")
 	})
 	t.Run("stops on Ctrl-C", func(t *testing.T) {
 		r := newRepo(t)
@@ -451,6 +462,14 @@ func TestCheckScreens(t *testing.T) {
 		r.commit("no screens")
 		code, out := r.istack("check", "--pr", "7")
 		expect(t, code, out, cli.OK, "- pass screens: no screens listed in harness/checks")
+	})
+	t.Run("fails with conflict marks, also without screens", func(t *testing.T) {
+		r := pullRequest(t, "## Why")
+		r.write("harness/checks", passing)
+		r.write("src/code.txt", "<<<<<<< HEAD\nours\n")
+		r.commit("settle main")
+		code, out := r.istack("check", "--pr", "7")
+		expect(t, code, out, cli.Failed, "- FAIL conflicts: git's conflict marks")
 	})
 	t.Run("fails when GitHub can't be read", func(t *testing.T) {
 		r := pullRequest(t, "")
@@ -780,7 +799,7 @@ func TestEvents(t *testing.T) {
 		r.write("ui/page.txt", "after\n")
 		r.commit("change the page")
 		r.istack("check", "--pr", "7")
-		want := events.Event{Command: "check", Check: "screens", Result: events.Fail, Reason: `add screenshots or "No screenshots: <why>" for ui/page.txt`}
+		want := events.Event{Command: "check", Check: "screens", Result: events.Fail, Reason: `add screenshots or "No screenshots: <why>" for ui/page.txt. A screenshot is ![what it shows](link) or <img src="link">, and not only a file name`}
 		closing := events.Event{Command: "check", Result: events.Fail, Reason: "screens failed"}
 		if got := r.logged(); len(got) != 4 || got[2] != want || got[3] != closing {
 			t.Errorf("logged %+v, want two checks, %+v and %+v", got, want, closing)

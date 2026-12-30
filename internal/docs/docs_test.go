@@ -399,3 +399,66 @@ func TestStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestConflictMarks(t *testing.T) {
+	const clash = "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> origin/main\n"
+	for _, c := range []struct {
+		name, text string
+		warnings   int
+	}{
+		{"a clash left in a page", clash, 1},
+		{"one mark left behind", "ours\n>>>>>>> origin/main\n", 1},
+		{"a clash shown as an example", "```\n" + clash + "```\n", 0},
+		{"an underlined heading", "Heading\n=======\n", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := correct()
+			p.add("docs/hot.md", c.text)
+			if got := lint(t, p, today); len(got.Problems) != 0 || len(got.Warnings) != c.warnings {
+				t.Errorf("%+v", got)
+			}
+		})
+	}
+}
+
+func TestDoubledLines(t *testing.T) {
+	const line = "Bookings: the data and the API are built. "
+	for _, c := range []struct {
+		name, text string
+		warnings   int
+	}{
+		{"one line twice, changed", "- " + line + "No screens.\n- " + line + "Screens too.\n", 1},
+		{"one step twice, under other numbers", "1. " + line + "\n2. " + line + "More.\n", 1},
+		{"one page twice, in other words", "- [Cleaning](https://x.test/cleaning.md), ready.\n- [Cleaning and tasks](https://x.test/cleaning.md): with screens.\n", 1},
+		{"two parts of one page", "- [Moving](https://x.test/bills.md#1-moving): built.\n- [Splitting](https://x.test/bills.md#2-splitting): next.\n", 0},
+		{"lines about one thing", "- Bookings: the data is built.\n- Bookings: the screens are next.\n", 0},
+		{"short lines", "- Bookings\n- Bookings\n", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := correct()
+			p.add("docs/hot.md", c.text)
+			if got := lint(t, p, today); len(got.Problems) != 0 || len(got.Warnings) != c.warnings {
+				t.Errorf("%+v", got)
+			}
+		})
+	}
+}
+
+func TestDoubledSince(t *testing.T) {
+	const old = "- [Cleaning](cleaning.md), ready.\n- [Cleaning and tasks](cleaning.md): with screens.\n"
+	for _, c := range []struct {
+		name, text string
+		doubled    int
+	}{
+		{"an old pair", old, 0},
+		{"an old pair, reworded", "- [Cleaning](cleaning.md), ready.\n- [All of cleaning](cleaning.md): every screen is built.\n", 0},
+		{"a third line", old + "- [Cleaning](cleaning.md): part 3.\n", 1},
+		{"another pair", old + "- [Bills](bills.md): 1.\n- [Bills](bills.md): 2.\n", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := docs.Doubled(c.text, old); len(got) != c.doubled {
+				t.Errorf("%q", got)
+			}
+		})
+	}
+}

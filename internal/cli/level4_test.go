@@ -123,14 +123,14 @@ func TestSpecRule(t *testing.T) {
 			p.write("src/code.txt", "old\n")
 			p.commit("work")
 			p.set("body", "Kind: other\n## Review\nNo findings\n")
-			check(t, p, cli.OK, "- pass spec: no spec to grill yet")
+			check(t, p, cli.OK, "- pass spec: settled on main before this change: docs/specs/")
 		})
 	}
 	t.Run("a spec that only moved is left alone, and one that was a draft keeps its run", func(t *testing.T) {
 		p := newProject(t)
 		p.git("mv", "docs/specs/old.md", "docs/specs/older.md")
 		p.commit("move")
-		check(t, p, cli.OK, "- pass spec: no spec to grill yet")
+		check(t, p, cli.OK, "- pass spec: settled on main before this change: docs/specs/older.md")
 		p.git("mv", "docs/specs/idea.md", cart)
 		p.write(cart, spec("grilled"))
 		p.commit("move and grill")
@@ -161,7 +161,7 @@ func TestSpecRule(t *testing.T) {
 		p.git("mv", "docs/specs/old.md", cart)
 		p.write(cart, spec("tested live (1 Jan 2027)")+strings.Repeat("The same rule.\n", 8))
 		p.commit("move")
-		check(t, p, cli.OK, "- pass spec: no spec to grill yet")
+		check(t, p, cli.OK, "- pass spec: settled on main before this change: "+cart)
 	})
 	t.Run("a draft can't leave the folder to be built on", func(t *testing.T) {
 		p := newProject(t)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -476,8 +477,80 @@ func (s *site) sizes() {
 	if length := utf8.RuneCountInString(s.text[hotPage]); length > hotNear && length <= hotMax {
 		s.warning(hotPage, "%d characters, and %d is the limit, so a session beside this one may have no room for its line. %s", length, hotMax, hotRoom)
 	}
+	s.doubled()
+	s.unsettled()
 	if length := utf8.RuneCountInString(s.text[logPage]); length > logMax {
 		s.warning(logPage, "%d characters. Fold the oldest entries (docs-checkup skill)", length)
+	}
+}
+
+var listLine = regexp.MustCompile(`(?m)^(?:[-*+]|\d+[.)])[ \t]+(.+)$`)
+
+// The page a line is about, when it begins with a link to it.
+var firstLink = regexp.MustCompile(`^(?:\*\*)?\[[^\]]*\]\(([^)\s]+)`)
+
+// Doubled returns the start of each list line that begins like an earlier one: with the same link,
+// or the same words. git keeps both when two branches changed one line of docs/hot.md, and only
+// one of them is still true. What begins alike as often in before is no news, however reworded.
+func Doubled(text, before string) []string {
+	old := map[string]int{}
+	for _, line := range listLines(before) {
+		for _, key := range line.keys {
+			old[key]++
+		}
+	}
+	seen := map[string]int{}
+	var doubled []string
+	for _, line := range listLines(text) {
+		again := false
+		for _, key := range line.keys {
+			seen[key]++
+			again = again || seen[key] > max(1, old[key])
+		}
+		if again {
+			doubled = append(doubled, line.start)
+		}
+	}
+	return doubled
+}
+
+type listed struct {
+	start string
+	keys  []string // what another line about the same thing begins with too
+}
+
+func listLines(text string) []listed {
+	const alike = 30 // characters. Less, and two lines about one command look the same.
+	var lines []listed
+	for _, m := range listLine.FindAllStringSubmatch(withoutFences(text), -1) {
+		start := []rune(m[1])
+		var keys []string
+		if len(start) >= alike {
+			start = start[:alike]
+			keys = append(keys, string(start))
+		}
+		if link := firstLink.FindStringSubmatch(m[1]); link != nil {
+			keys = append(keys, "link "+link[1])
+		}
+		lines = append(lines, listed{string(start), keys})
+	}
+	return lines
+}
+
+func (s *site) doubled() {
+	for _, start := range Doubled(s.text[hotPage], "") {
+		s.warning(hotPage, `"%s…" begins like a line above it. When both came together in a merge, make them one that is true now`, start)
+	}
+}
+
+var conflictMark = regexp.MustCompile(`(?m)^(?:<{7}|>{7}|\|{7})\s`)
+
+// unsettled finds pages with git's conflict marks left in them, outside code blocks.
+func (s *site) unsettled() {
+	for _, page := range slices.Sorted(maps.Keys(s.prose)) {
+		if conflictMark.MatchString(s.prose[page]) {
+			s.warning(page, "holds git's conflict marks (<<<<<<<) from a merge. Settle them")
+		}
 	}
 }
 

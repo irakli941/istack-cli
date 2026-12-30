@@ -16,6 +16,7 @@ import (
 	"github.com/irakli941/istack-cli/internal/config"
 	"github.com/irakli941/istack-cli/internal/events"
 	"github.com/irakli941/istack-cli/internal/git"
+	"github.com/irakli941/istack-cli/internal/place"
 	"github.com/irakli941/istack-cli/internal/pull"
 	"github.com/irakli941/istack-cli/internal/shell"
 )
@@ -63,7 +64,9 @@ func Run(ctx context.Context, cfg config.Config, o Options) (bool, error) {
 		return false, err
 	}
 	if o.PR != 0 && cfg.Level < 2 && r.failed == "" {
-		r.verdict(pull.Screens(ctx, o.Root, cfg, o.PR, o.Stderr))
+		for _, v := range pull.Level1(ctx, o.Root, cfg, o.PR, o.Stderr) {
+			r.verdict(v)
+		}
 	}
 
 	// The line without a check closes the run. A run that was stopped never writes it.
@@ -114,11 +117,13 @@ func (r *run) fail(name string) {
 func (r *run) checks(ctx context.Context) error {
 	first := len(r.summary)
 	if r.failed == "" {
-		held, err := takePlace(ctx, r.Stdout)
+		held, err := place.Take(ctx, r.Stdout)
 		if err != nil {
 			return err
 		}
 		defer held.Close()
+		// A check can install packages, and then a tool started beside it finds half of them.
+		fmt.Fprintln(r.Stdout, "The checks run in this folder now. Run and change nothing else in it until they are done")
 	}
 	clean := git.Clean(ctx, r.Root) == nil
 	files, _ := git.Output(ctx, r.Root, "rev-parse", "HEAD^{tree}")
@@ -182,6 +187,9 @@ func (r *run) check(ctx context.Context, c config.Check) error {
 		r.summary = append(r.summary, fmt.Sprintf("- FAIL %s: %ds", c.Name, took))
 		if log != "" {
 			fmt.Fprintf(r.Stdout, "%s\nFAIL, %ds. The whole output: %s\n", result.Tail, took, log)
+		}
+		if others := busy(ctx); others != "" {
+			fmt.Fprintln(r.Stdout, others)
 		}
 	}
 	r.record(c.Name, result.Reason)

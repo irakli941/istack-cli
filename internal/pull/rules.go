@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/irakli941/istack-cli/internal/config"
+	"github.com/irakli941/istack-cli/internal/docs"
 	"github.com/irakli941/istack-cli/internal/events"
 	"github.com/irakli941/istack-cli/internal/git"
 	"github.com/irakli941/istack-cli/internal/prove"
@@ -31,15 +32,20 @@ var (
 	comment       = regexp.MustCompile(`(?s)<!--.*?(?:-->|\z)`)
 	fix           = regexp.MustCompile(`(?i)^(bug ?)?fix(es|ed)?\b`)
 	noFailingTest = regexp.MustCompile(`(?m)^No failing test` + reason)
+	// What git writes around a clash. A line of only "=======" also underlines a heading.
+	conflictMark  = regexp.MustCompile(`^(?:<{7}|>{7}|\|{7})\s`)
+	marksKept     = regexp.MustCompile(`(?m)^Conflict marks kept` + reason)
 	guardsChanged = regexp.MustCompile(`(?m)^Guards changed` + reason)
 	reviewSection = regexp.MustCompile(`(?ms)^## Review[ \t]*$(.*?)(?:^## |\z)`)
 	finding       = regexp.MustCompile(`(?m)^(?:[-*+]|\d+[.)])[ \t]+.*`)
 	answered      = regexp.MustCompile(`(?i)^\S+[ \t]+(?:fixed|later|dismissed)` + reason)
-	noFindings    = regexp.MustCompile(`(?im)^(?:[-*+][ \t]+)?(?:(?:one|two|three|\d+)[ \t]+(?:rounds?|pass(?:es)?)[:,][ \t]*)?no findings[ \t]*(?:[.:;,(].*)?$`)
-	kindLine      = regexp.MustCompile(`(?m)^Kind:(.*)$`)
-	feature       = regexp.MustCompile(`(?i)^feat(ure)?\b`)
-	noTest        = regexp.MustCompile(`(?m)^No test` + reason)
-	tried         = regexp.MustCompile(`(?m)^(?:Tried|Not tried)` + reason)
+	noFindings    = regexp.MustCompile(`(?im)^(?:[-*+][ \t]+)?(?:(?:one|two|three|\d+)[ \t]+(?:rounds?|pass(?:es)?)[:,][ \t]*)?no findings(?:[ \t]*[.:;,(].*|[ \t]+(?:from|in|on|by|after|at|for|left)\b.*)?[ \t]*$`)
+	// "yet" in the claim itself, or a word that nothing was run. What else the line says is free.
+	notYet   = regexp.MustCompile(`(?i)^(?:[^.:;]|[.:;]\S)*\byet\b|\bnot[ \t]+(?:been[ \t]+)?(?:run|reviewed|started|done)[ \t]+yet\b`)
+	kindLine = regexp.MustCompile(`(?m)^Kind:(.*)$`)
+	feature  = regexp.MustCompile(`(?i)^feat(ure)?\b`)
+	noTest   = regexp.MustCompile(`(?m)^No test` + reason)
+	tried    = regexp.MustCompile(`(?m)^(?:Tried|Not tried)` + reason)
 )
 
 // What a "Kind:" line says, in the words a failure explains.
@@ -129,14 +135,76 @@ func Rules(ctx context.Context, root string, cfg config.Config, r Request, log e
 		}
 		verdicts = append(verdicts, Verdict{rule.name, passed, note})
 	}
+	// At every level, because such a merge isn't finished. Said only when it happens.
+	marked, err := c.marked()
+	if err != nil {
+		return nil, err
+	}
+	if marked != nil {
+		verdicts = append(verdicts, Verdict{"conflicts", marksKept.MatchString(c.text), `git's conflict marks (<<<<<<<) were added in ` + strings.Join(marked, ", ") + `. Settle them, or write "Conflict marks kept: <why>" in the PR body`})
+	}
+	doubled, err := c.doubled()
+	if err != nil {
+		return nil, err
+	}
+	if len(doubled) > 0 {
+		verdicts = append(verdicts, Verdict{"doubled", false, `docs/hot.md has two lines about one thing, which git leaves when two branches change one line. Make them one that is true now, and commit. The second begins with "` + strings.Join(doubled, `", "`) + `"`})
+	}
 	return verdicts, nil
 }
 
-// Screens is the one rule of level 1. A pull request that can't be read fails it.
-func Screens(ctx context.Context, root string, cfg config.Config, number int, stderr io.Writer) Verdict {
-	if len(cfg.Screens) == 0 {
-		return Verdict{"screens", true, "no screens listed in " + config.Path}
+// doubled finds lines of docs/hot.md that begin like another one and didn't where the branch left
+// its base. The base may have settled an old pair since, and that comes in with the merge.
+func (c change) doubled() ([]string, error) {
+	const hot = "docs/hot.md"
+	changed, err := c.changed("AMRT", hot)
+	if err != nil || len(changed) == 0 {
+		return nil, err
 	}
+	now, err := git.Output(c.ctx, c.root, "show", "HEAD:"+hot)
+	if err != nil {
+		return nil, err
+	}
+	fork, err := git.Output(c.ctx, c.root, "merge-base", c.base, "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	before, err := git.Output(c.ctx, c.root, "show", fork+":"+hot)
+	if err != nil {
+		before = "" // The page is new.
+	}
+	return docs.Doubled(now, before), nil
+}
+
+// marked lists the files in which the pull request adds more of git's conflict marks than it
+// takes away.
+func (c change) marked() ([]string, error) {
+	all, err := c.count(conflictMark, ".")
+	if err != nil || len(all) == 0 {
+		return nil, err
+	}
+	files, err := c.changed("AMRT")
+	if err != nil {
+		return nil, err
+	}
+	var marked []string
+	for _, file := range files {
+		marks, err := c.count(conflictMark, ":(top,literal)"+file)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range marks {
+			if n > 0 {
+				marked = append(marked, file)
+				break
+			}
+		}
+	}
+	return marked, nil
+}
+
+// Level1 holds the pull request to what level 1 asks. One that can't be read fails.
+func Level1(ctx context.Context, root string, cfg config.Config, number int, stderr io.Writer) []Verdict {
 	r, err := View(ctx, root, number, ForRules, stderr)
 	var verdicts []Verdict
 	if err == nil {
@@ -144,9 +212,9 @@ func Screens(ctx context.Context, root string, cfg config.Config, number int, st
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		return Verdict{"screens", false, fmt.Sprintf("could not read PR %d", number)}
+		return []Verdict{{"screens", false, fmt.Sprintf("could not read PR %d", number)}}
 	}
-	return verdicts[0]
+	return verdicts
 }
 
 // changed lists the files under paths the pull request changes, all of them without paths.
@@ -172,7 +240,12 @@ func (c change) screens() (bool, string, error) {
 	case picture.MatchString(c.text):
 		return true, "shown or explained in the PR body", nil
 	}
-	return false, `add screenshots or "No screenshots: <why>" for ` + strings.Join(changed, ", "), nil
+	return false, `add screenshots or "No screenshots: <why>" for ` + strings.Join(changed, ", ") + ". A screenshot is ![what it shows](link) or <img src=\"link\">, and not only a file name", nil
+}
+
+// foundNothing reports whether a review section says that the review ran and found nothing.
+func foundNothing(section string) bool {
+	return slices.ContainsFunc(noFindings.FindAllString(section, -1), func(line string) bool { return !notYet.MatchString(line) })
 }
 
 // review: someone read the change, and every finding has an answer.
@@ -190,11 +263,11 @@ func (c change) review() (bool, string, error) {
 	}
 	findings := finding.FindAllString(section, -1)
 	for _, line := range findings {
-		if !answered.MatchString(line) && !noFindings.MatchString(line) {
+		if !answered.MatchString(line) && !foundNothing(line) {
 			return false, `a finding has no answer yet. Start it with "fixed:", "later:" or "dismissed:": ` + strings.TrimSpace(line), nil
 		}
 	}
-	if len(findings) == 0 && !noFindings.MatchString(section) {
+	if len(findings) == 0 && !foundNothing(section) {
 		return false, `run /code-review, then answer each finding under "## Review" in the PR body: "- fixed: <what>", "- later: <what, and where it is written down>" or "- dismissed: <what, and why>". With none, start a line with "No findings"`, nil
 	}
 	return true, "every finding is answered in the PR body", nil

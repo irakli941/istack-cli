@@ -95,7 +95,9 @@ after infra: terraform apply
 
 At level 2 a check that passes prints one line. When its output has warnings, that line counts them and names the log. A check that fails prints the last 100 lines of its output and the path of the whole log, so the reason is what Claude reads and not the 2,000 lines above it.
 
-At most two `istack check` runs go at once on one machine. A third run waits. Each run holds a local port, 24391 or 24392, until it ends. Set `ISTACK_PLACES` to a list of ports, such as `ISTACK_PLACES=24393`, to change the limit.
+At most two runs of `istack check`, `istack merge` or `istack prove` test at once on one machine. A third run waits. Each run holds a local port, 24391 or 24392, until it ends. Set `ISTACK_PLACES` to a list of ports, such as `ISTACK_PLACES=24393`, to change the limit.
+
+When one run fills the machine, such as one with browser tests, let them go one at a time: `"env": {"ISTACK_PLACES": "24391"}` in the project's `.claude/settings.json` does that for every session. istack can't hold back tests that are started without it. When a check fails while other programs keep half the machine busy, it names them.
 
 ## Formatting
 
@@ -259,6 +261,8 @@ Nothing updates by itself. A project that stays on an older version keeps workin
 | `spec` | 4 | adds a spec or takes one out of draft, or gives another page in `docs/` a spec's status line | [A run of the grilling skill](#grilled-specs) that named the spec, or `No grilling run: <where it ran, or why not>`. |
 | `docs` | 5 | changes anything outside `docs/` | A change to `docs/hot.md`, and for a feature to `docs/product.md` or a spec, or `Docs unchanged: <why>`. And `Decided in chat: nothing`, or `Decided in chat: <what, and the page that has it>` with that page changed. |
 | `session` | 5 | is a further task in a [session that already merged one](#one-task-per-session) | `Same session: <why>`. |
+| `conflicts` | 1 | adds git's conflict marks, such as `<<<<<<< HEAD`, to any file | Them settled, or `Conflict marks kept: <why>`. |
+| `doubled` | 1 | leaves two list lines in `docs/hot.md` that begin with the same link or the same 30 characters, where `main` has one | One line that is true now. |
 | `guards` | 2 | changes a guard, deletes a test file, ends with fewer tests, or switches off a test or a lint rule | `Guards changed: <why>`. |
 
 ### Grilled specs
@@ -289,7 +293,7 @@ A page is a Markdown file under `docs/` or `.claude/skills/`, or `CLAUDE.md`, or
 - A `CLAUDE.md` over 10,000 characters, or a `docs/hot.md` over 4,000 characters or more than 14 days behind the newest commit.
 - A `{{BLANK}}` left from the template after setup.
 
-A `CLAUDE.md` over 9,700 characters or a `docs/hot.md` over 3,000 is a warning, so there is time to make room.
+A `CLAUDE.md` over 9,700 characters or a `docs/hot.md` over 3,000 is a warning, so there is time to make room. So are two lines in `docs/hot.md` that begin alike, which git leaves when two branches changed one line, and git's conflict marks left in a page.
 
 Problems fail the check. Warnings don't, because time passing must not block an unrelated change.
 
@@ -370,7 +374,7 @@ A run of `grilling` or `grill-me` also holds the specs it named, as `"specs":["d
 
 ## Updates never fail a passing project
 
-`harness/checks` starts with a level, such as `istack: 2`. A rule that could fail a project that passes today ships as a new level, and a project moves to it when it updates its files. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
+`harness/checks` starts with a level, such as `istack: 2`. A rule that could fail a project that passes today ships as a new level, and a project moves to it when it updates its files. A newer `istack` keeps every older level as it was, so one binary serves every project on the machine. The exceptions are the `conflicts` and `doubled` rules, which hold at every level: a merge that left both sides standing isn't finished. A project written for a level this binary doesn't know gets a message to update, and nothing runs.
 
 | Level | Adds |
 |---|---|

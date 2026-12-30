@@ -47,14 +47,33 @@ func refuse(format string, args ...any) error { return RefusedError{fmt.Sprintf(
 
 // Run merges pull request o.PR. It returns a RefusedError when the pull request is not ready.
 func Run(ctx context.Context, o check.Options) error {
+	// Another merge in this very checkout changes the files and FETCH_HEAD, so nothing here can be
+	// read until it is done.
+	mine, err := git.Output(ctx, o.Root, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	here, err := takeTurn(ctx, filepath.Join(mine, "istack-merge.lock"), o.Stdout, func() error { return nil })
+	if err != nil {
+		return err
+	}
+	defer here.Close()
 	// Two merges at once would each check a main the other is about to change.
-	turn, err := takeTurn(ctx, o.Root, o.Stdout)
+	folder, err := git.Keep(ctx, o.Root)
+	if err != nil {
+		return err
+	}
+	turn, err := takeTurn(ctx, filepath.Join(folder, "merge.lock"), o.Stdout, func() error {
+		_, err := allowed(ctx, o)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	defer turn.Close()
 
-	request, err := ready(ctx, o)
+	// Also after a wait: the other merge moved the base, and the pull request may have changed.
+	request, err := allowed(ctx, o)
 	if err != nil {
 		return err
 	}
@@ -71,7 +90,7 @@ func Run(ctx context.Context, o check.Options) error {
 // would be merged.
 func try(ctx context.Context, o check.Options, request pull.Request) (merged bool, err error) {
 	if err := bringIn(ctx, o, request.Base); err != nil {
-		return false, withRules(ctx, o, request, err)
+		return false, err
 	}
 	// Read only now: the base can bring new checks and a new level.
 	cfg, err := config.Load(o.Root)
@@ -111,7 +130,7 @@ func try(ctx context.Context, o check.Options, request pull.Request) (merged boo
 	if merged, err = land(ctx, o, request, strings.Join(lines, "\n")); !merged || err != nil || !finished {
 		return merged, err
 	}
-	fmt.Fprintln(o.Stdout, "\nThis session's task is merged. Say so to the person, and leave the next task to a fresh session (one task per session)")
+	fmt.Fprintln(o.Stdout, "\nThis session's task is merged. Say so to the person, and leave the next task to a fresh session (one task per session). When the person gave this session more than one, go on, and write \"Same session: <why>\" in the next pull request")
 	// The merge is done, whatever becomes of the note about it.
 	if err := session.Record(ctx, o.Root, o.Session, o.PR); err != nil {
 		fmt.Fprintf(o.Stderr, "could not note that this session finished a task: %v\n", err)
@@ -183,6 +202,8 @@ func ready(ctx context.Context, o check.Options) (pull.Request, error) {
 	switch {
 	case err != nil:
 		return pull.Request{}, err
+	case request.State == "MERGED":
+		return pull.Request{}, refuse("PR %d is in %s already, so there is nothing left to merge. Commits made after that need a new pull request", o.PR, request.Base)
 	case request.State != "OPEN":
 		return pull.Request{}, refuse("PR %d is %s", o.PR, strings.ToLower(request.State))
 	case request.Draft:
@@ -207,25 +228,32 @@ func ready(ctx context.Context, o check.Options) (pull.Request, error) {
 	return request, nil
 }
 
-// withRules adds the rules this branch breaks to a clash with the base, so they are not found out
-// only after the clash is settled. They are held again on what will be merged.
-func withRules(ctx context.Context, o check.Options, request pull.Request, clash error) error {
-	refused, ok := errors.AsType[RefusedError](clash)
-	if !ok {
-		return clash
+// allowed reads the pull request and holds the branch to the rules as it is, before the base comes in. So a refusal leaves the
+// branch untouched, and nobody settles a clash first to hear about a missing line afterwards.
+func allowed(ctx context.Context, o check.Options) (pull.Request, error) {
+	request, err := ready(ctx, o)
+	if err != nil {
+		return pull.Request{}, err
+	}
+	// A base with other rules is brought in first: a branch from before them would be held to the
+	// old ones.
+	newest, err := git.Fetch(ctx, o.Root, request.Base)
+	if err != nil {
+		return pull.Request{}, err
+	}
+	newRules, err := git.Output(ctx, o.Root, "diff", "--name-only", "HEAD..."+newest, "--", config.Path)
+	if err != nil || newRules != "" {
+		return request, err
 	}
 	cfg, err := config.Load(o.Root)
 	if err != nil {
-		return clash
+		return pull.Request{}, err
 	}
 	verdicts, err := pull.Rules(ctx, o.Root, cfg, request, o.Events, o.Session)
 	if err != nil {
-		return clash
+		return pull.Request{}, err
 	}
-	if rules, ok := errors.AsType[RefusedError](broken(verdicts)); ok {
-		return refuse("%s\n\nAlso, %s", refused.Why, rules.Why)
-	}
-	return clash
+	return request, broken(verdicts)
 }
 
 func broken(verdicts []pull.Verdict) error {
@@ -407,14 +435,11 @@ func withProof(body, proof string) string {
 	return strings.TrimRight(body, "\r\n") + "\n\n## Local checks\n" + block + "\n"
 }
 
-// takeTurn waits until no other merge of this repository is going on. The system lets go of the
-// lock when the process ends, however it ends.
-func takeTurn(ctx context.Context, root string, out io.Writer) (io.Closer, error) {
-	folder, err := git.Keep(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(filepath.Join(folder, "merge.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+// takeTurn waits until no other merge holds the lock. The system lets go of the
+// lock when the process ends, however it ends. Before it waits it asks worthIt, because a pull
+// request that would be refused should hear so now and not minutes later.
+func takeTurn(ctx context.Context, lock string, out io.Writer, worthIt func() error) (io.Closer, error) {
+	file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -428,6 +453,10 @@ func takeTurn(ctx context.Context, root string, out io.Writer) (io.Closer, error
 			return nil, fmt.Errorf("can't lock %s: %w", file.Name(), err)
 		}
 		if !told {
+			if err := worthIt(); err != nil {
+				_ = file.Close()
+				return nil, err
+			}
 			fmt.Fprintln(out, "Another merge of this repository is going on. Waiting for my turn...")
 		}
 		select {
