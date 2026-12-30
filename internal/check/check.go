@@ -120,6 +120,8 @@ func (r *run) checks(ctx context.Context) error {
 			return err
 		}
 		defer held.Close()
+		// A check can install packages, and then a tool started beside it finds half of them.
+		fmt.Fprintln(r.Stdout, "The checks run in this folder now. Run and change nothing else in it until they are done")
 	}
 	clean := git.Clean(ctx, r.Root) == nil
 	files, _ := git.Output(ctx, r.Root, "rev-parse", "HEAD^{tree}")

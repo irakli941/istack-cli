@@ -357,7 +357,7 @@ func TestCheck(t *testing.T) {
 		}
 		time.AfterFunc(300*time.Millisecond, func() { _ = other.Close() })
 		code, out := r.istack("check")
-		expect(t, code, out, cli.OK, "Other istack runs are testing on this machine. Waiting for a place...\n", "- pass test")
+		expect(t, code, out, cli.OK, "Other istack runs are testing on this machine. Waiting for a place...\nThe checks run in this folder now. Run and change nothing else in it until they are done\n", "- pass test")
 	})
 	t.Run("says what else was busy when a check fails", func(t *testing.T) {
 		r := newRepo(t)
