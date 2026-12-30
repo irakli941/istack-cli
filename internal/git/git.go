@@ -127,6 +127,14 @@ func Keep(ctx context.Context, dir string, parts ...string) (string, error) {
 	return folder, os.MkdirAll(folder, 0o700)
 }
 
+// ExitCode is what a failed git command ended with, 0 for anything else.
+func ExitCode(err error) int {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		return exit.ExitCode()
+	}
+	return 0
+}
+
 // Clean fails when the checkout holds anything that is not committed, new files included.
 func Clean(ctx context.Context, dir string) error {
 	// Said out loud, because a user can hide new files in their own settings.

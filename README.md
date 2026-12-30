@@ -198,7 +198,7 @@ istack compares the files, so nobody can call their own change light. `harness/c
 2. refuses a pull request that is closed, a draft, from a fork or based on another branch than `main`, and a checkout with uncommitted changes,
 3. brings the newest `main` into the branch,
 4. holds the pull request to its rules, before any slow check,
-5. runs every check, or uses the pass from the last 7 days when one covers exactly these files, from this machine or another one,
+5. runs every check, or uses the pass from the last 7 days when one covers exactly these files, from this machine or another one. After [a small repair](#after-a-small-repair) only some tests run again,
 6. pushes, waits for GitHub, and refuses when a check on GitHub failed or is still running,
 7. writes the proof into the pull request, under `## Local checks`,
 8. merges that commit and no other, with a merge commit,
@@ -211,6 +211,26 @@ Leave the checkout alone until it ends, and use another [worktree](https://git-s
 When it refuses, it prints `Not merged:` and what to do.
 
 It works in a Claude Code session in the cloud too. It asks GitHub through `gh api`, which those sessions may use, and not through `gh pr`, which they may not.
+
+### After a small repair
+
+A full run of the tests can take a quarter of an hour, and what fails in it is often the test. So `istack merge` doesn't repeat all of them after a small repair. It takes the newest full run on the branch and runs again:
+
+- the test files that failed in it, or in a shorter run since,
+- the test files that the changed files touch, which `vitest related` finds through their imports, and the ones that name a changed file.
+
+Every other check, such as the linter, runs in full each time, and nothing is merged while one of these tests fails. The summary in the pull request says what ran fully, on which commit, and what only ran again.
+
+Every test runs when:
+
+- the program changed by more than 50 lines or in more than 5 files since the full run, all repairs and what came in from `main` counted together. Tests, `light:` files and pages in `docs/` don't count.
+- a `guards:` file changed, or one that isn't TypeScript or JavaScript, such as a database migration or a stylesheet, unless it is a test, a `light:` file or a page.
+- more than 10 test files failed, one that failed is gone, or something failed outside the tests.
+- the full run is older than 7 days, was made on another machine, or is in `main` already. So each pull request, or each group merged at once, has a full run of its own.
+
+`istack check` always runs every test. The shorter way needs the test command to be `vitest run`, with or without `npx`, `pnpm exec` or the like in front, and no options. Any other command runs in full each time.
+
+What can slip through: vitest can't see which tests open a screen in a browser. A screen that was changed after the full run is tried only by the tests that failed, and the summary names it.
 
 ### Several at once
 

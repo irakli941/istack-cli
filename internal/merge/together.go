@@ -156,6 +156,7 @@ func tryTogether(ctx context.Context, o check.Options, numbers []int, joined str
 	if err != nil {
 		return false, err
 	}
+	o.Base = main
 	summary, err := checked(ctx, cfg, o)
 	if err != nil {
 		if refused, ok := errors.AsType[RefusedError](err); ok {

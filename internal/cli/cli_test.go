@@ -30,6 +30,8 @@ func TestMain(m *testing.M) {
 		os.Exit(installedIstack())
 	case "claude":
 		os.Exit(fakeClaude())
+	case "vitest":
+		os.Exit(fakeVitest(os.Args[1:]))
 	}
 	if filepath.Base(os.Args[0]) == "gh" {
 		if dir := os.Getenv("FAKE_RELEASE_DIR"); dir != "" {

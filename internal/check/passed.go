@@ -26,16 +26,17 @@ func keepPass(ctx context.Context, root, tree string, summary []string) error {
 	if err != nil {
 		return err
 	}
-	old, err := os.ReadDir(folder)
-	if err != nil {
-		return err
-	}
+	forgetOld(folder)
+	return os.WriteFile(filepath.Join(folder, tree), []byte(strings.Join(summary, "\n")), 0o600)
+}
+
+func forgetOld(folder string) {
+	old, _ := os.ReadDir(folder) // What can't be read now is forgotten another time.
 	for _, entry := range old {
 		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > passLasts {
 			_ = os.Remove(filepath.Join(folder, entry.Name()))
 		}
 	}
-	return os.WriteFile(filepath.Join(folder, tree), []byte(strings.Join(summary, "\n")), 0o600)
 }
 
 // sharePass tells every other machine the same.

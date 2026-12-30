@@ -32,6 +32,9 @@ type Options struct {
 	Events events.Log
 	// The Claude Code session this runs in, "" outside one.
 	Session string
+	// The commit a merge goes on top of. With it, a full run of the tests on this branch counts after
+	// a small repair. Without it every test runs.
+	Base string
 }
 
 // run is one run of the checks as it goes.
@@ -166,12 +169,16 @@ func (r *run) check(ctx context.Context, c config.Check) error {
 	env := []string{events.RunEnv + "=" + r.Events.Run}
 	var result shell.Result
 	var err error
-	log := ""
+	log, note := "", ""
 	if r.cfg.Level >= 2 {
 		if log, err = logFile(ctx, r.Root, c.Name); err != nil {
 			return err
 		}
-		result, err = shell.Quiet(ctx, r.Root, c.Command, log, env)
+		if c.Name == "test" {
+			result, note, err = r.tests(ctx, c, log, env)
+		} else {
+			result, err = shell.Quiet(ctx, r.Root, c.Command, log, env)
+		}
 	} else {
 		result, err = shell.Stream(ctx, r.Root, c.Command, r.Stdin, r.Stdout, r.Stderr, env)
 	}
@@ -179,10 +186,13 @@ func (r *run) check(ctx context.Context, c config.Check) error {
 		return err
 	}
 	took := int(time.Since(started).Seconds())
+	if note != "" {
+		note = ". " + note
+	}
 
 	switch {
 	case result.Reason == "":
-		r.summary = append(r.summary, fmt.Sprintf("- pass %s: %ds", c.Name, took))
+		r.summary = append(r.summary, fmt.Sprintf("- pass %s: %ds%s", c.Name, took, note))
 		if log != "" {
 			fmt.Fprintf(r.Stdout, "pass, %ds%s\n", took, warnings(log))
 		}
@@ -194,7 +204,7 @@ func (r *run) check(ctx context.Context, c config.Check) error {
 		return nil // The log has passes and failures. This was neither.
 	default:
 		r.fail(c.Name)
-		r.summary = append(r.summary, fmt.Sprintf("- FAIL %s: %ds", c.Name, took))
+		r.summary = append(r.summary, fmt.Sprintf("- FAIL %s: %ds%s", c.Name, took, note))
 		if log != "" {
 			fmt.Fprintf(r.Stdout, "%s\nFAIL, %ds. The whole output: %s\n", result.Tail, took, log)
 		}
