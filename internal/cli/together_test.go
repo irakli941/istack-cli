@@ -93,6 +93,44 @@ func TestOtherMachines(t *testing.T) {
 			t.Errorf("the turn is still taken:\n%s", files)
 		}
 	})
+	t.Run("the ledger says how a merge that did not go through ended", func(t *testing.T) {
+		for name, c := range map[string]struct {
+			before func(p *request)
+			code   int
+			want   string
+		}{
+			"a check failed": {func(p *request) {
+				p.write("harness/checks", strings.Replace(level2, "check test: true", "check test: false", 1))
+				p.set("body", ready+"\nGuards changed: a test that fails\n")
+				p.push("a test that fails")
+			}, cli.Failed, "Not merged: PR 7 on a machine: a check failed"},
+			"main moved after GitHub merged": {func(p *request) {
+				p.write("late.txt", "late\n")
+				p.commit("late")
+				p.git("push", "--quiet", "origin", "HEAD:refs/heads/late")
+				p.set("fakeOthersFile", p.git("rev-parse", "HEAD"))
+				p.git("reset", "--quiet", "--hard", "HEAD~1")
+			}, cli.Error, "Ended: PR 7 on a machine: a fault came after GitHub was asked to merge. The pull request says whether it is merged"},
+			"a fault before the merge": {func(p *request) {
+				p.mainMoves("harness/checks", "nonsense\n")
+			}, cli.Error, "Not merged: PR 7 on a machine: a fault stopped it. The run on that machine names it"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				p := newRequest(t)
+				c.before(p)
+				code, out := p.istack("merge", "7")
+				expect(t, code, out, c.code)
+				p.git("fetch", "--quiet", "origin", ledger.Branch)
+				want := strings.Replace(c.want, "a machine", ledger.Here(), 1)
+				if said := p.git("log", "-1", "--format=%s", "FETCH_HEAD"); said != want {
+					t.Errorf("the ledger says %q, want %q\n%s", said, want, out)
+				}
+				if files := p.git("ls-tree", "--name-only", "FETCH_HEAD"); strings.Contains(files, "turn") {
+					t.Errorf("the turn is still taken:\n%s", files)
+				}
+			})
+		}
+	})
 	t.Run("a refused merge takes no turn", func(t *testing.T) {
 		p := newRequest(t)
 		p.set("body", "")

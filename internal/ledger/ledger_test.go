@@ -182,7 +182,7 @@ func TestTurn(t *testing.T) {
 						t.Error(err)
 					}
 					having.Add(-1)
-					if err := turn.Release(t.Context()); err != nil {
+					if err := turn.Release(t.Context(), "Done", ""); err != nil {
 						t.Error(err)
 					}
 					turns.Add(1)
@@ -211,7 +211,7 @@ func TestTurn(t *testing.T) {
 		if err := asleep.Hold(t.Context()); !errors.Is(err, ledger.ErrLost) {
 			t.Errorf("got %v, want ErrLost", err)
 		}
-		if err := asleep.Release(t.Context()); err != nil {
+		if err := asleep.Release(t.Context(), "Done", ""); err != nil {
 			t.Error(err)
 		}
 		if err := next.Hold(t.Context()); err != nil {
@@ -229,7 +229,7 @@ func TestTurn(t *testing.T) {
 		var done atomic.Bool
 		time.AfterFunc(7*time.Second, func() {
 			done.Store(true)
-			_ = turn.Release(t.Context())
+			_ = turn.Release(t.Context(), "Done", "")
 		})
 		if _, err := ledger.Take(t.Context(), m[1], "the next", pace, io.Discard, fine); err != nil {
 			t.Fatal(err)

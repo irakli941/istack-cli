@@ -22,6 +22,7 @@ import (
 	"github.com/irakli941/istack-cli/internal/ledger"
 	"github.com/irakli941/istack-cli/internal/pull"
 	"github.com/irakli941/istack-cli/internal/session"
+	"github.com/irakli941/istack-cli/internal/shell"
 )
 
 const (
@@ -42,6 +43,29 @@ type RefusedError struct{ Why string }
 func (r RefusedError) Error() string { return r.Why }
 
 func refuse(format string, args ...any) error { return RefusedError{fmt.Sprintf(format, args...)} }
+
+// askedError is a fault that came once GitHub was asked to merge, so it may have merged.
+type askedError struct{ error }
+
+func (a askedError) Unwrap() error { return a.error }
+
+// ending is what the ledger says about a merge that is over. A fault is not told there in its own
+// words, because those can hold anything that a tool on this machine printed.
+func ending(ctx context.Context, err error) (ended, why string) {
+	if err == nil {
+		return "Done", ""
+	}
+	if refused, ok := errors.AsType[RefusedError](err); ok {
+		return "Not merged", refused.Why
+	}
+	if _, ok := errors.AsType[askedError](err); ok {
+		return "Ended", "a fault came after GitHub was asked to merge. The pull request says whether it is merged"
+	}
+	if ctx.Err() != nil || errors.Is(err, shell.ErrInterrupted) {
+		return "Not merged", "somebody stopped it"
+	}
+	return "Not merged", "a fault stopped it. The run on that machine names it"
+}
 
 // Run merges pull request o.PR. It returns a RefusedError when the pull request is not ready.
 func Run(ctx context.Context, o check.Options) error {
@@ -94,7 +118,8 @@ func inTurn(ctx context.Context, o check.Options, what string, worthIt func() er
 		return err
 	}
 	defer func() {
-		if problem := turn.Release(ctx); problem != nil {
+		ended, why := ending(ctx, err)
+		if problem := turn.Release(ctx, ended, why); problem != nil {
 			fmt.Fprintf(o.Stderr, "could not give the turn to merge back, so another machine waits up to %s for it: %v\n", ledger.Usual.Stale, problem)
 		}
 	}()
@@ -408,10 +433,10 @@ func land(ctx context.Context, o check.Options, request pull.Request, summary st
 		return false, err
 	}
 	if err := pull.Merge(ctx, o.Root, o.PR, head); err != nil {
-		return false, err
+		return false, askedError{err}
 	}
 	if err := confirmed(ctx, o, request.Base, head); err != nil {
-		return false, err
+		return false, askedError{err}
 	}
 	fmt.Fprintf(o.Stdout, "\nMerged PR %d into %s\n%s\n", o.PR, request.Base, proof)
 	return true, nil

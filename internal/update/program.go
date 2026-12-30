@@ -5,6 +5,7 @@ package update
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,23 +37,60 @@ func (p Program) Newest(ctx context.Context, out io.Writer) (updated bool, err e
 		fmt.Fprintf(out, "This istack (%s) is not a release, so the program stays as it is\n", p.Version)
 		return false, nil
 	}
-	latest, err := gh(ctx, "release", "view", "-R", host+"/"+repo, "--json", "tagName", "--jq", ".tagName")
+	latest, err := latestRelease(ctx)
 	if err != nil {
 		return false, fmt.Errorf("can't ask GitHub for the latest release: %w", err)
 	}
-	if !newer(latest, p.Version) {
+	if !newer(latest.Tag, p.Version) {
 		return false, nil
 	}
 	if err := p.replace(ctx, latest); err != nil {
-		return false, fmt.Errorf("istack %s was not installed: %w", latest, err)
+		return false, fmt.Errorf("istack %s was not installed: %w", latest.Tag, err)
 	}
-	fmt.Fprintf(out, "istack is now %s (it was %s)\n", latest, p.Version)
+	fmt.Fprintf(out, "istack is now %s (it was %s)\n", latest.Tag, p.Version)
 	return true, nil
+}
+
+// release is a release as GitHub's REST interface tells it. "gh release download" uses GraphQL,
+// which a Claude Code session in the cloud may not.
+type release struct {
+	Tag    string `json:"tag_name"`
+	Assets []struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	} `json:"assets"`
+}
+
+func latestRelease(ctx context.Context) (r release, err error) {
+	said, err := gh(ctx, "api", "--hostname", host, "repos/"+repo+"/releases/latest")
+	if err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal([]byte(said), &r); err != nil {
+		return r, fmt.Errorf("its answer can't be read: %w", err)
+	}
+	return r, nil
+}
+
+// download writes the release's file of this name to path.
+func (r release) download(ctx context.Context, name, path string) error {
+	for _, asset := range r.Assets {
+		if asset.Name != name {
+			continue
+		}
+		data, err := gh(ctx, "api", "--hostname", host, "--header", "Accept: application/octet-stream",
+			fmt.Sprintf("repos/%s/releases/assets/%d", repo, asset.ID))
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, []byte(data), 0o600)
+	}
+	return fmt.Errorf("the release has no file %s", name)
 }
 
 // replace puts a release where the program is. It has to be the archive that the release
 // workflow built from that tag, and it has to run here.
-func (p Program) replace(ctx context.Context, tag string) error {
+func (p Program) replace(ctx context.Context, latest release) error {
 	if p.Path == "" {
 		return errors.New("this system doesn't say where the program is. Install it by hand: " + install)
 	}
@@ -69,12 +107,12 @@ func (p Program) replace(ctx context.Context, tag string) error {
 
 	name := fmt.Sprintf("istack_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	archive := filepath.Join(tmp, name)
-	if _, err := gh(ctx, "release", "download", tag, "-R", host+"/"+repo, "--pattern", name, "--dir", tmp); err != nil {
+	if err := latest.download(ctx, name, archive); err != nil {
 		return err
 	}
 	if _, err := gh(ctx, "attestation", "verify", archive, "--hostname", host, "--repo", repo,
 		"--signer-workflow", repo+"/.github/workflows/release.yml",
-		"--source-ref", "refs/tags/"+tag, "--deny-self-hosted-runners"); err != nil {
+		"--source-ref", "refs/tags/"+latest.Tag, "--deny-self-hosted-runners"); err != nil {
 		return fmt.Errorf("can't verify that %s built it: %w", repo, err)
 	}
 	if _, err := output(ctx, "tar", "-xzf", archive, "-C", tmp, "istack"); err != nil {
@@ -85,8 +123,8 @@ func (p Program) replace(ctx context.Context, tag string) error {
 	if err != nil {
 		return fmt.Errorf("it doesn't run here: %w", err)
 	}
-	if said != tag {
-		return fmt.Errorf("the program in it says it is %s", said)
+	if strings.TrimSpace(said) != latest.Tag {
+		return fmt.Errorf("the program in it says it is %s", strings.TrimSpace(said))
 	}
 
 	// Copied beside the old file and moved over it, so a run in progress keeps its program and a
@@ -133,9 +171,14 @@ func gh(ctx context.Context, args ...string) (string, error) {
 	if errors.Is(err, exec.ErrNotFound) {
 		return "", errors.New("istack update needs the GitHub CLI: https://cli.github.com")
 	}
+	// Such a session reads a release only of a repository that is attached to it.
+	if err != nil && strings.Contains(err.Error(), "403") && os.Getenv("CLAUDE_CODE_REMOTE") == "true" {
+		err = fmt.Errorf("GitHub refused. If this cloud session doesn't have the repository yet, attach %s to it with push access, then run istack update again (%w)", repo, err)
+	}
 	return said, err
 }
 
+// output returns what a command printed, byte for byte, because it can be a file.
 func output(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	var stderr bytes.Buffer
@@ -147,5 +190,5 @@ func output(ctx context.Context, name string, args ...string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %w: %s", filepath.Base(name), err, strings.TrimSpace(stderr.String()))
 	}
-	return strings.TrimSpace(string(out)), nil
+	return string(out), nil
 }

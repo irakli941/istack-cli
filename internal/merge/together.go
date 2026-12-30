@@ -187,7 +187,10 @@ func tryTogether(ctx context.Context, o check.Options, numbers []int, joined str
 	if merged, err = land(ctx, o, request, strings.Join(lines, "\n"), turn, fresh); !merged || err != nil {
 		return merged, err
 	}
-	return true, marked(ctx, o, numbers)
+	if err := marked(ctx, o, numbers); err != nil {
+		return true, askedError{err}
+	}
+	return true, nil
 }
 
 // join merges the newest commit of one pull request into the branch this checkout is on.
