@@ -92,6 +92,11 @@ type change struct {
 	strange string
 }
 
+// plain is a body without its comments, with one kind of line end.
+func plain(body string) string {
+	return comment.ReplaceAllString(strings.ReplaceAll(body, "\r\n", "\n"), "")
+}
+
 // Rules holds the pull request to every rule of the project's level. session is the Claude Code
 // session this runs in, "" outside one.
 func Rules(ctx context.Context, root string, cfg config.Config, r Request, log events.Log, session string) ([]Verdict, error) {
@@ -99,7 +104,7 @@ func Rules(ctx context.Context, root string, cfg config.Config, r Request, log e
 	if err != nil {
 		return nil, err
 	}
-	text := comment.ReplaceAllString(strings.ReplaceAll(r.Body, "\r\n", "\n"), "")
+	text := plain(r.Body)
 	c := change{Request: r, ctx: ctx, root: root, cfg: cfg, log: log, session: session, base: base, text: text}
 	type held struct {
 		name string
@@ -135,7 +140,25 @@ func Rules(ctx context.Context, root string, cfg config.Config, r Request, log e
 		}
 		verdicts = append(verdicts, Verdict{rule.name, passed, note})
 	}
-	// At every level, because such a merge isn't finished. Said only when it happens.
+	unsettled, err := c.unsettled()
+	return append(verdicts, unsettled...), err
+}
+
+// Unsettled holds the checkout at root to the rules about a merge that isn't finished, against the
+// base that was fetched. It is for several pull requests joined in one branch: each is held to the
+// other rules by itself, and what any of them explains counts here.
+func Unsettled(ctx context.Context, root, base string, requests []Request) ([]Verdict, error) {
+	var texts []string
+	for _, r := range requests {
+		texts = append(texts, plain(r.Body))
+	}
+	return change{ctx: ctx, root: root, base: base, text: strings.Join(texts, "\n")}.unsettled()
+}
+
+// unsettled looks at every level, because such a merge isn't finished. It speaks only when
+// something is wrong.
+func (c change) unsettled() ([]Verdict, error) {
+	var verdicts []Verdict
 	marked, err := c.marked()
 	if err != nil {
 		return nil, err
@@ -205,7 +228,7 @@ func (c change) marked() ([]string, error) {
 
 // Level1 holds the pull request to what level 1 asks. One that can't be read fails.
 func Level1(ctx context.Context, root string, cfg config.Config, number int, stderr io.Writer) []Verdict {
-	r, err := View(ctx, root, number, ForRules, stderr)
+	r, err := View(ctx, root, number)
 	var verdicts []Verdict
 	if err == nil {
 		verdicts, err = Rules(ctx, root, cfg, r, events.Log{}, "") // Level 1 has no rule that reads the log.
@@ -232,6 +255,12 @@ func (c change) screens() (bool, string, error) {
 		return true, "no screens listed in " + config.Path, nil
 	}
 	changed, err := c.changed(anyChange, c.cfg.Screens...)
+	if err == nil && len(changed) > 0 && len(c.cfg.Tests) > 0 {
+		// Nobody sees a test that lies beside its screen.
+		var tests []string
+		tests, err = c.changed(anyChange, c.cfg.Tests...)
+		changed = slices.DeleteFunc(changed, func(file string) bool { return slices.Contains(tests, file) })
+	}
 	switch {
 	case err != nil:
 		return false, "", err

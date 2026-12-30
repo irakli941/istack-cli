@@ -1,11 +1,11 @@
 package cli_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -21,66 +21,164 @@ import (
 	"github.com/irakli941/istack-cli/internal/git"
 )
 
-// fakeGitHub is the GitHub CLI over a bare repository and one pull request kept in a file. It
-// answers "pr view", "pr edit" and "pr merge" the way gh does.
+// fakeGitHub is the GitHub CLI over a bare repository and pull requests kept in files: the
+// first in pr.json, any other in pr-<number>.json. It answers "gh api" the way GitHub's REST interface does.
 func fakeGitHub(dir string, args []string) int {
-	file := filepath.Join(dir, "pr.json")
-	data, err := os.ReadFile(file)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+	fail := func(why ...any) int {
+		fmt.Fprintln(os.Stderr, why...)
 		return 1
 	}
-	pr := map[string]any{}
-	if err := json.Unmarshal(data, &pr); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
+	if len(args) < 4 || args[0] != "api" || args[1] != "--method" {
+		return fail("GraphQL is not available:", args)
 	}
 	remote := func(args ...string) string {
 		out, _ := exec.Command("git", append([]string{"-C", filepath.Join(dir, "remote.git")}, args...)...).Output()
 		return strings.TrimSpace(string(out))
 	}
-	head := remote("rev-parse", "refs/heads/"+pr["headRefName"].(string))
-	switch args[1] {
-	case "view":
-		pr["headRefOid"] = head
-		if late, ok := pr["fakeLateCheck"]; ok && strings.Contains(args[4], "statusCheckRollup") {
-			if _, seen := pr["fakeSeen"]; seen {
-				pr["statusCheckRollup"] = []any{late}
-			}
-			pr["fakeSeen"] = true
-			break
+	file := func(number string) string {
+		// The pull request of most tests is in pr.json, whatever its number is.
+		only := map[string]any{}
+		data, _ := os.ReadFile(filepath.Join(dir, "pr.json"))
+		if _ = json.Unmarshal(data, &only); fmt.Sprint(only["number"]) == number {
+			return filepath.Join(dir, "pr.json")
 		}
+		return filepath.Join(dir, "pr-"+number+".json")
+	}
+	read := func(number string) map[string]any {
+		pr := map[string]any{}
+		data, err := os.ReadFile(file(number))
+		if err != nil || json.Unmarshal(data, &pr) != nil {
+			return nil
+		}
+		return pr
+	}
+	save := func(number string, pr map[string]any) {
+		data, _ := json.Marshal(pr)
+		_ = os.WriteFile(file(number), data, 0o600)
+	}
+	head := func(pr map[string]any) string { return remote("rev-parse", "refs/heads/"+pr["headRefName"].(string)) }
+	rest := func(pr map[string]any) map[string]any {
+		from := "o/r"
+		if pr["isCrossRepository"] == true {
+			from = "someone/r"
+		}
+		merged := pr["state"] == "MERGED"
+		commit := pr["mergeCommit"]
+		if pr["state"] == "OPEN" && remote("merge-base", head(pr), "main") == head(pr) {
+			merged, commit = true, remote("rev-parse", "main") // Another merge brought it along.
+		}
+		return map[string]any{
+			"number": pr["number"], "title": pr["title"], "body": pr["body"], "draft": pr["isDraft"],
+			"state": strings.ToLower(strings.Replace(pr["state"].(string), "MERGED", "CLOSED", 1)), "merged": merged,
+			"mergeable": pr["mergeable"] == "MERGEABLE", "merge_commit_sha": commit,
+			"base": map[string]any{"ref": pr["baseRefName"], "repo": map[string]any{"full_name": "o/r"}},
+			"head": map[string]any{"ref": pr["headRefName"], "sha": head(pr), "repo": map[string]any{"full_name": from}},
+		}
+	}
+	answer := func(what any) int {
 		fmt.Fprintln(os.Stderr, "a hint from gh")
-		_ = json.NewEncoder(os.Stdout).Encode(pr)
+		_ = json.NewEncoder(os.Stdout).Encode(what)
 		return 0
-	case "edit":
-		body, _ := io.ReadAll(os.Stdin)
-		pr["body"] = string(body)
+	}
+	var sent map[string]string
+	if slices.Contains(args, "--input") {
+		if err := json.NewDecoder(os.Stdin).Decode(&sent); err != nil {
+			return fail(err)
+		}
+	}
+	path, query, _ := strings.Cut(strings.TrimPrefix(args[3], "repos/{owner}/{repo}/"), "?")
+	words := strings.Split(path, "/")
+	switch what := args[2] + " " + words[0]; {
+	case what == "GET commits":
+		files, _ := filepath.Glob(filepath.Join(dir, "pr*.json"))
+		runs, statuses := []any{}, []any{}
+		for _, name := range files {
+			number := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(filepath.Base(name), "pr"), "-"), ".json")
+			pr := read(cmp.Or(number, "7"))
+			if pr == nil {
+				continue
+			}
+			if head(pr) != words[1] {
+				continue
+			}
+			checks, _ := pr["statusCheckRollup"].([]any)
+			if late, ok := pr["fakeLateCheck"]; ok && words[2] == "check-runs" {
+				if _, seen := pr["fakeSeen"]; seen {
+					checks = []any{late}
+				}
+				pr["fakeSeen"] = true
+				save(cmp.Or(number, "7"), pr)
+			}
+			for _, c := range checks {
+				c := c.(map[string]any)
+				if c["context"] != nil {
+					statuses = append(statuses, map[string]any{"context": c["context"], "state": strings.ToLower(c["state"].(string))})
+					continue
+				}
+				run := map[string]any{"name": c["name"], "conclusion": nil, "details_url": c["detailsUrl"], "started_at": c["startedAt"]}
+				if said, _ := c["conclusion"].(string); said != "" {
+					run["conclusion"] = strings.ToLower(said)
+				}
+				runs = append(runs, run)
+			}
+		}
+		if words[2] == "status" {
+			return answer(map[string]any{"total_count": len(statuses), "statuses": statuses})
+		}
+		return answer(map[string]any{"total_count": len(runs), "check_runs": runs})
+	case what == "GET actions":
+		if words[2] == "987" {
+			return fail("404: that is no workflow run")
+		}
+		return answer(map[string]any{"name": "workflow of run " + words[2]})
+	case what == "GET pulls" && len(words) == 1:
+		open := []any{}
+		_, branch, _ := strings.Cut(query, "{owner}:")
+		if pr := read("100"); pr != nil && pr["headRefName"] == branch && pr["state"] == "OPEN" {
+			open = append(open, rest(pr))
+		}
+		return answer(open)
+	case what == "POST pulls":
+		pr := map[string]any{
+			"number": 100, "title": sent["title"], "body": sent["body"], "state": "OPEN", "isDraft": false, "isCrossRepository": false,
+			"baseRefName": sent["base"], "headRefName": sent["head"], "mergeable": "MERGEABLE", "statusCheckRollup": []any{},
+		}
+		if late := read("7")["fakeJoinedCheck"]; late != nil {
+			pr["fakeLateCheck"] = late
+		}
+		save("100", pr)
+		return answer(rest(pr))
+	}
+	pr := read(words[1])
+	if pr == nil {
+		return fail("no such pull request:", args)
+	}
+	switch args[2] {
+	case "GET":
+	case "PATCH":
+		pr["body"] = sent["body"]
 		if _, ok := pr["fakeMovesMainOnEdit"]; ok {
 			delete(pr, "fakeMovesMainOnEdit")
 			remote("update-ref", "refs/heads/main", remote("-c", "user.name=x", "-c", "user.email=x@example.com", "commit-tree", "-p", "main", "-m", "moved", "main^{tree}"))
 		}
-	case "merge":
-		if !slices.Equal(args[3:], []string{"--merge", "--match-head-commit", head}) {
-			fmt.Fprintln(os.Stderr, "head branch was modified:", args)
-			return 1
+	case "PUT":
+		if words[2] != "merge" || sent["merge_method"] != "merge" || sent["sha"] != head(pr) {
+			return fail("head branch was modified:", args, sent)
 		}
 		if _, ok := pr["fakeQueue"]; ok {
 			return 0
 		}
-		pr["state"] = "MERGED"
-		remote("update-ref", "refs/heads/main", head)
-	default:
-		return 1
+		pr["state"], pr["mergeCommit"] = "MERGED", head(pr)
+		if text, ok := pr["fakeOthersFile"].(string); ok {
+			// Someone merged on GitHub's own page in the last second.
+			pr["mergeCommit"] = text
+		}
+		remote("update-ref", "refs/heads/main", pr["mergeCommit"].(string))
+		save(words[1], pr)
+		return answer(map[string]any{"merged": true})
 	}
-	if args[1] == "view" {
-		_ = json.NewEncoder(os.Stdout).Encode(pr)
-	}
-	data, _ = json.Marshal(pr)
-	if err := os.WriteFile(file, data, 0o600); err != nil {
-		return 1
-	}
-	return 0
+	save(words[1], pr)
+	return answer(rest(pr))
 }
 
 // request is a pull request that is ready to merge: a level 2 project on the branch "work".
@@ -298,6 +396,12 @@ func TestMerge(t *testing.T) {
 		{"a check that failed for the push and passed for the pull request fails", builds(
 			map[string]any{"conclusion": "FAILURE", "detailsUrl": "https://github.com/o/r/actions/runs/5/job/1"},
 			map[string]any{"conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/runs/6/job/2"}), cli.Failed, "GitHub's own checks failed: build"},
+		{"a cancelled check is not replaced by one of another workflow", builds(
+			map[string]any{"conclusion": "CANCELLED", "detailsUrl": "https://github.com/o/r/actions/runs/5/job/1"},
+			map[string]any{"conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/runs/6/job/2"}), cli.Failed, "GitHub's own checks failed: build"},
+		{"a cancelled check of another app is named", []any{map[string]any{
+			"name": "scan", "conclusion": "CANCELLED", "startedAt": "2027-01-10T10:00:00Z", "detailsUrl": "https://github.com/o/r/runs/987",
+		}}, cli.Failed, "GitHub's own checks failed: scan"},
 		{"a second run in the queue is waited for", []any{
 			map[string]any{"name": "build", "conclusion": "SUCCESS", "startedAt": "2027-01-10T10:00:00Z"},
 			map[string]any{"name": "build", "conclusion": "", "startedAt": "0001-01-01T00:00:00Z"},
@@ -452,7 +556,7 @@ func TestMerge(t *testing.T) {
 		{"a pull request that is merged", func(p *request) { p.set("state", "MERGED") }, "PR 7 is in main already, so there is nothing left to merge"},
 		{"a draft", func(p *request) { p.set("isDraft", true) }, "PR 7 is a draft"},
 		{"a pull request from a fork", func(p *request) { p.set("isCrossRepository", true) }, "comes from a fork"},
-		{"a pull request on top of another", func(p *request) { p.set("baseRefName", "parent") }, "PR 7 would go into parent and never reach main. Merge that one first, then: gh pr edit 7 --base main"},
+		{"a pull request on top of another", func(p *request) { p.set("baseRefName", "parent") }, "PR 7 would go into parent and never reach main. Merge that one first, then: gh api -X PATCH repos/{owner}/{repo}/pulls/7 -f base=main"},
 		{"the checkout of another branch", func(p *request) { p.git("checkout", "--quiet", "-b", "elsewhere") }, "PR 7 is the branch work and this checkout is on elsewhere"},
 		{"a branch someone else pushed to", func(p *request) {
 			p.write("src/code.txt", "theirs\n")
@@ -544,10 +648,10 @@ func TestMerge(t *testing.T) {
 		code, out := p.istack("merge", "7")
 		expect(t, code, out, cli.OK, "Merged PR 7")
 	})
-	for _, args := range [][]string{{"merge"}, {"merge", "x"}, {"merge", "0"}, {"merge", "7", "8"}} {
+	for _, args := range [][]string{{"merge"}, {"merge", "x"}, {"merge", "0"}, {"merge", "7", "7"}} {
 		t.Run("refuses "+strings.Join(args, " "), func(t *testing.T) {
 			code, out := newRepo(t).istack(args...)
-			expect(t, code, out, cli.Error, "usage: istack merge <number>")
+			expect(t, code, out, cli.Error, "usage: istack merge <number> [<number> ...]")
 		})
 	}
 }
@@ -671,7 +775,7 @@ func TestPullRequestRules(t *testing.T) {
 		p.set("title", "fix it")
 		p.set("body", "")
 		code, out := p.istack("check", "--pr", "7")
-		expect(t, code, out, cli.Failed, "- FAIL review", "- FAIL fix", "- not run: lint\n- not run: test")
+		expect(t, code, out, cli.Failed, "- FAIL review", "- FAIL fix", "- pass lint: 0s\n- pass test: 0s")
 	})
 	t.Run("leaves out the hints gh prints when all went well", func(t *testing.T) {
 		p := newRequest(t)
@@ -685,7 +789,7 @@ func TestPullRequestRules(t *testing.T) {
 		p := newRequest(t)
 		t.Setenv("FAKE_GH_DIR", t.TempDir())
 		code, out := p.istack("check", "--pr", "7")
-		expect(t, code, out, cli.Error, "gh pr view 7")
+		expect(t, code, out, cli.Error, "can't read PR 7")
 	})
 }
 
@@ -723,7 +827,7 @@ func TestProve(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		time.AfterFunc(300*time.Millisecond, func() { _ = other.Close() })
+		time.AfterFunc(2*time.Second, func() { _ = other.Close() })
 		code, out := p.istack("prove", "--failure", "bug", test)
 		expect(t, code, out, cli.OK, "Waiting for a place...\n> with the fix", "proved: ")
 	})
@@ -871,7 +975,7 @@ func TestProve(t *testing.T) {
 	})
 	t.Run("needs a command", func(t *testing.T) {
 		code, out := newRepo(t).istack("prove", "--")
-		expect(t, code, out, cli.Error, "usage: istack prove [--base <branch>] [--since <commit>] [--failure <text>] <command that runs the test>")
+		expect(t, code, out, cli.Error, "usage: istack prove [--base <branch>] [--since <commit>] [--failure <text>] [--helper <new file>] <command that runs the test>")
 	})
 }
 

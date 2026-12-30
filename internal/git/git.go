@@ -26,19 +26,25 @@ func Environ() []string {
 
 // Output runs git in dir and returns what it printed, without the final newline.
 func Output(ctx context.Context, dir string, args ...string) (string, error) {
-	return output(ctx, dir, Environ(), args)
+	return output(ctx, dir, Environ(), "", args)
+}
+
+// Input is Output for a command that reads text.
+func Input(ctx context.Context, dir, text string, args ...string) (string, error) {
+	return output(ctx, dir, Environ(), text, args)
 }
 
 // InHook is Output for a command that git itself started from a hook. It reads and writes the
 // index git named there, which "git commit -a" keeps apart from the usual one.
 func InHook(ctx context.Context, dir string, args ...string) (string, error) {
-	return output(ctx, dir, os.Environ(), args)
+	return output(ctx, dir, os.Environ(), "", args)
 }
 
-func output(ctx context.Context, dir string, env, args []string) (string, error) {
+func output(ctx context.Context, dir string, env []string, stdin string, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = env
+	cmd.Stdin = strings.NewReader(stdin)
 	Gently(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -47,6 +53,23 @@ func output(ctx context.Context, dir string, env, args []string) (string, error)
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSuffix(string(out), "\n"), nil
+}
+
+// Clashes names the files that git can't merge by itself when it merges two commits.
+func Clashes(ctx context.Context, dir, one, two string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", one, two)
+	cmd.Dir = dir
+	cmd.Env = Environ()
+	Gently(cmd)
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if err == nil {
+		return nil, nil
+	}
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		return nil, fmt.Errorf("git merge-tree: %w", err)
+	}
+	return Paths(string(out))[1:], nil // The tree comes first.
 }
 
 // Gently makes a stopped run interrupt git instead of killing it, so git takes its lock files

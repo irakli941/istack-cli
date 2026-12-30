@@ -90,6 +90,29 @@ func (c change) docs() (bool, string, error) {
 	return true, "up to date, or explained in the PR body", nil
 }
 
+// What git's logs say when a commit was there already. Anything else means that it was made here.
+var arrived = regexp.MustCompile(`^(?:$|branch: |checkout: |clone: |fetch\b|storing head|update by push|pull\b[^(]*: (?:Fast-forward|Merge made|storing head)|merge |reset: |commit \(merge\))`)
+
+// brought reports whether no commit of this pull request was made on this machine.
+func (c change) brought() bool {
+	mine, err := git.Output(c.ctx, c.root, "rev-list", "--no-merges", c.base+"..HEAD")
+	if err != nil {
+		return false
+	}
+	log, err := git.Output(c.ctx, c.root, "log", "--walk-reflogs", "--all", "--format=%H %gs", "HEAD", "--")
+	if err != nil || log == "" {
+		return false // Without the logs there is no telling.
+	}
+	commits := strings.Fields(mine)
+	for line := range strings.Lines(log) {
+		commit, how, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if slices.Contains(commits, commit) && !arrived.MatchString(how) {
+			return false
+		}
+	}
+	return true
+}
+
 // oneTask: a session that merged a task leaves the next one to a fresh session.
 func (c change) oneTask() (bool, string, error) {
 	outside, err := c.changed(anyChange, ".", ":(exclude)docs")
@@ -109,6 +132,8 @@ func (c change) oneTask() (bool, string, error) {
 	switch {
 	case len(merged) == 0:
 		return true, "the first task of this session", nil
+	case c.brought():
+		return true, "made on another machine, so this session only merges it", nil
 	case sameSession.MatchString(c.text):
 		return true, "a further task after " + session.Names(merged) + ", explained in the PR body", nil
 	}

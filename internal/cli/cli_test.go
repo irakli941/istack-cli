@@ -44,6 +44,11 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// With -race every program that ends sleeps a second first, for other threads to report. The
+	// stand-ins have none, and a merge asks the GitHub CLI many times.
+	if err := os.Setenv("GORACE", "atexit_sleep_ms=0"); err != nil {
+		panic(err)
+	}
 	os.Exit(m.Run())
 }
 
@@ -294,6 +299,26 @@ func TestCheck(t *testing.T) {
 		code, out := r.istack("check")
 		expect(t, code, out, cli.OK, ", with uncommitted changes, ")
 	})
+	t.Run("names the commit it started on, not one made meanwhile", func(t *testing.T) {
+		r := newRepo(t)
+		r.write("harness/checks", "istack: 1\ncheck lint: true\ncheck test: git commit --quiet --allow-empty -m meanwhile\n")
+		r.commit("a check that commits")
+		started := r.git("rev-parse", "--short", "HEAD")
+		code, out := r.istack("check")
+		expect(t, code, out, cli.OK, "## Local checks ("+started+", ")
+	})
+	t.Run("says how much of a page that is too long was on main already", func(t *testing.T) {
+		r := newRepo(t)
+		r.write("CLAUDE.md", "@docs/hot.md\n"+strings.Repeat("x", 9_000)+"\n")
+		r.commit("a long page")
+		remote := filepath.Join(t.TempDir(), "remote.git")
+		r.git("clone", "--quiet", "--bare", ".", remote)
+		r.git("remote", "add", "origin", remote)
+		r.git("fetch", "--quiet", "origin")
+		r.write("CLAUDE.md", r.read("CLAUDE.md")+strings.Repeat("y", 2_000)+"\n")
+		code, out := r.istack("docs")
+		expect(t, code, out, cli.Failed, "over 10000", "CLAUDE.md has 9013 characters on origin/main already, so this branch only brings 2002.")
+	})
 	t.Run("runs the checks at the root of the project", func(t *testing.T) {
 		r := newRepo(t)
 		r.write("harness/checks", "istack: 1\ncheck lint: test -f CLAUDE.md\ncheck test: true\n")
@@ -317,7 +342,7 @@ func TestCheck(t *testing.T) {
 		r := newRepo(t)
 		r.write("harness/checks", "istack: 1\ncheck lint: true\ncheck two: exit 3\ncheck test: true\n")
 		code, out := r.istack("check")
-		expect(t, code, out, cli.Failed, "- pass lint: 0s\n- FAIL two: 0s\n- not run: test\n")
+		expect(t, code, out, cli.Failed, "- pass lint: 0s\n- FAIL two: 0s\n- pass test: 0s\n")
 	})
 	t.Run("refuses a project without a linter", func(t *testing.T) {
 		r := newRepo(t)
@@ -409,7 +434,7 @@ func pullRequest(t *testing.T, body string) *repo {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if body != "" {
-		t.Setenv("FAKE_GH_ANSWER", fmt.Sprintf(`{"baseRefName":"main","body":%q}`, body))
+		t.Setenv("FAKE_GH_ANSWER", fmt.Sprintf(`{"base":{"ref":"main"},"body":%q}`, body))
 	}
 	return r
 }
@@ -453,6 +478,14 @@ func TestCheckScreens(t *testing.T) {
 		r := pullRequest(t, "## Why")
 		r.write("src/code.txt", "after\n")
 		r.commit("change the code")
+		code, out := r.istack("check", "--pr", "7")
+		expect(t, code, out, cli.OK, "- pass screens: nothing people see changed")
+	})
+	t.Run("passes when only a test beside a screen changed", func(t *testing.T) {
+		r := pullRequest(t, "## Why")
+		r.write("harness/checks", passing+"screens: ui\ntests: *.test.txt\n")
+		r.write("ui/page.test.txt", "a test\n")
+		r.commit("a test")
 		code, out := r.istack("check", "--pr", "7")
 		expect(t, code, out, cli.OK, "- pass screens: nothing people see changed")
 	})
@@ -781,13 +814,14 @@ func TestEvents(t *testing.T) {
 			t.Errorf("logged %+v, want %+v", got, want)
 		}
 	})
-	t.Run("check logs none of the checks it skipped or never reached", func(t *testing.T) {
+	t.Run("check logs every check but those not chosen yet, also after a failure", func(t *testing.T) {
 		r := newRepo(t)
 		r.write("harness/checks", "istack: 1\ncheck later: {{LATER}}\ncheck lint: true\ncheck two: exit 2\ncheck test: true\n")
 		r.istack("check")
 		want := []events.Event{
 			{Command: "check", Check: "lint", Result: events.Pass},
 			{Command: "check", Check: "two", Result: events.Fail, Reason: "exit status 2"},
+			{Command: "check", Check: "test", Result: events.Pass},
 			{Command: "check", Result: events.Fail, Reason: "two failed"},
 		}
 		if got := r.logged(); !slices.Equal(got, want) {
@@ -1029,5 +1063,15 @@ func TestCommandLine(t *testing.T) {
 			code, out := r.istack(command)
 			expect(t, code, out, cli.Error, "istack: harness/checks is missing")
 		})
+	}
+}
+
+// clash runs a git merge that stops on a clash, which the test then settles.
+func (r *repo) clash(branch string) {
+	r.t.Helper()
+	cmd := exec.Command("git", "merge", branch)
+	cmd.Dir = r.dir
+	if out, err := cmd.CombinedOutput(); err == nil {
+		r.t.Fatalf("nothing clashed:\n%s", out)
 	}
 }

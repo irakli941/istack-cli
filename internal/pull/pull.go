@@ -2,33 +2,27 @@
 package pull
 
 import (
-	"bytes"
 	"cmp"
-	"context"
-	"encoding/json"
-	"fmt"
-	"io"
-	"os/exec"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
 
 // Request is a pull request as GitHub sees it.
 type Request struct {
-	Number    int
-	Title     string
-	Body      string
-	State     string  // OPEN, CLOSED or MERGED
-	Draft     bool    `json:"isDraft"`
-	Fork      bool    `json:"isCrossRepository"`
-	Base      string  `json:"baseRefName"`
-	Branch    string  `json:"headRefName"`
-	Head      string  `json:"headRefOid"`
-	Mergeable string  // MERGEABLE, CONFLICTING, or UNKNOWN while GitHub works it out
-	Checks    []Check `json:"statusCheckRollup"`
+	Number      int
+	Title       string
+	Body        string
+	State       string // OPEN, CLOSED or MERGED
+	Draft       bool
+	Fork        bool
+	Base        string
+	Branch      string
+	Head        string  // the newest commit GitHub has of it
+	MergeCommit string  // where it went into the base, once it is merged
+	Mergeable   string  // MERGEABLE, CONFLICTING, or UNKNOWN while GitHub works it out
+	Checks      []Check // only ForMerge fills it
 }
 
 // Check is one of GitHub's own checks. A check run has a name, a status and a conclusion; the
@@ -36,35 +30,9 @@ type Request struct {
 type Check struct {
 	Name, Conclusion string
 	Context, State   string
-	WorkflowName     string
-	DetailsURL       string `json:"detailsUrl"`
+	Workflow         string // only known where a check was cancelled
+	DetailsURL       string
 	StartedAt        time.Time
-}
-
-const (
-	// ForRules is what the rules read. A token that can't see GitHub's checks can still read it.
-	ForRules = "number,title,body,baseRefName"
-	// ForMerge is what a merge reads.
-	ForMerge = ForRules + ",state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup"
-)
-
-// View reads the named fields of pull request number with the GitHub CLI.
-func View(ctx context.Context, root string, number int, fields string, stderr io.Writer) (Request, error) {
-	var said bytes.Buffer
-	cmd := exec.CommandContext(ctx, "gh", "pr", "view", strconv.Itoa(number), "--json", fields)
-	cmd.Dir = root
-	// The GitHub CLI prints hints there when all went well. Only an error is worth showing.
-	cmd.Stderr = &said
-	out, err := cmd.Output()
-	if err != nil {
-		_, _ = said.WriteTo(stderr)
-		return Request{}, fmt.Errorf("gh pr view %d: %w", number, err)
-	}
-	var r Request
-	if err := json.Unmarshal(out, &r); err != nil || r.Base == "" {
-		return Request{}, fmt.Errorf("gh pr view %d: no base branch in its answer", number)
-	}
-	return r, nil
 }
 
 // Unfinished sorts GitHub's own checks into the ones that failed and the ones still running.
@@ -97,7 +65,7 @@ var workflowRun = regexp.MustCompile(`/runs/\d+`)
 // workflow, and then both count.
 func (c Check) replacedBy(later Check) bool {
 	run := workflowRun.FindString(c.DetailsURL)
-	return c.Name == later.Name && c.WorkflowName == later.WorkflowName && c.Context == later.Context &&
+	return c.Name == later.Name && c.Workflow == later.Workflow && c.Context == later.Context &&
 		later.StartedAt.After(c.StartedAt) &&
 		(c.result() == "CANCELLED" || run != "" && run == workflowRun.FindString(later.DetailsURL))
 }

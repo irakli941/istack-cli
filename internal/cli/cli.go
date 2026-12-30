@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,7 +44,8 @@ const (
 const usage = `Usage: istack <command>
 
   check [--pr <number>]   Run every check a merge needs, and hold the pull request to its rules.
-  merge <number>          Merge a pull request: only the files that passed every check, on the newest main.
+  merge <number> [...]    Merge a pull request: only the files that passed every check, on the newest main.
+                          Several are joined in one branch, checked together once and merged at once.
   prove <command>         Show that a bug fix's test passes with the fix and fails on its own check without it.
   docs                    Find broken links, orphan pages, stale pages and status contradictions in docs/.
   doctor                  Prove this project's guards still work: the git hooks and the deny list.
@@ -124,8 +126,8 @@ func Run(ctx context.Context, p Process) int {
 // takes is what a command needs after its name, for those that need something.
 var takes = map[string]string{
 	"check":  "[--pr <number>]",
-	"merge":  "<number>",
-	"prove":  "[--base <branch>] [--since <commit>] [--failure <text>] <command that runs the test>",
+	"merge":  "<number> [<number> ...]",
+	"prove":  "[--base <branch>] [--since <commit>] [--failure <text>] [--helper <new file>] <command that runs the test>",
 	"record": "<check> <reason>",
 }
 
@@ -157,17 +159,27 @@ func check(ctx context.Context, p Process, args []string) int {
 }
 
 func mergeRequest(ctx context.Context, p Process, args []string) int {
-	number := 0
-	if len(args) == 1 {
-		number, _ = strconv.Atoi(args[0])
+	var numbers []int
+	for _, arg := range args {
+		number, err := strconv.Atoi(arg)
+		if err != nil || number < 1 || slices.Contains(numbers, number) {
+			return p.fail(howTo("merge"))
+		}
+		numbers = append(numbers, number)
 	}
-	if number < 1 {
+	if len(numbers) == 0 {
 		return p.fail(howTo("merge"))
 	}
 	return p.inProject(ctx, func(root string, _ config.Config) (bool, error) {
 		p.used(ctx, root, parts.Merge)
 		result := events.Event{Project: root, Command: "merge", Check: "merge", Result: events.Pass}
-		err := merge.Run(ctx, checks.Options{Root: root, PR: number, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events, Session: p.Session})
+		o := checks.Options{Root: root, PR: numbers[0], Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events, Session: p.Session}
+		var err error
+		if len(numbers) == 1 {
+			err = merge.Run(ctx, o)
+		} else {
+			err = merge.Together(ctx, o, numbers)
+		}
 		if refused, ok := errors.AsType[merge.RefusedError](err); ok {
 			result.Result, result.Reason = events.Fail, refused.Why
 			fmt.Fprintf(p.Stdout, "\nNot merged: %s\n", refused.Why)
@@ -182,7 +194,7 @@ func mergeRequest(ctx context.Context, p Process, args []string) int {
 
 func proveFix(ctx context.Context, p Process, args []string) int {
 	trial := prove.Trial{Base: "main"}
-	options := map[string]*string{"--base": &trial.Base, "--since": &trial.Since, "--failure": &trial.Failure}
+	options := map[string]*string{"--base": &trial.Base, "--since": &trial.Since, "--failure": &trial.Failure, "--helper": &trial.Helper}
 	for len(args) > 1 && options[args[0]] != nil {
 		*options[args[0]], args = args[1], args[2:]
 	}

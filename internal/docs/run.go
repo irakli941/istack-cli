@@ -2,12 +2,15 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/irakli941/istack-cli/internal/events"
 	"github.com/irakli941/istack-cli/internal/git"
@@ -35,6 +38,9 @@ func Run(ctx context.Context, root string, out io.Writer, log events.Log) (bool,
 		return false, err
 	}
 	report.Write(out)
+	if note := cameWith(ctx, root); note != "" && len(report.Problems) > 0 {
+		fmt.Fprintln(out, note)
+	}
 	if len(report.Problems) == 0 {
 		log.Record(events.Event{Project: root, Command: "docs", Check: "docs", Result: events.Pass})
 	}
@@ -42,6 +48,25 @@ func Run(ctx context.Context, root string, out io.Writer, log events.Log) (bool,
 		log.Record(events.Event{Project: root, Command: "docs", Check: "docs", Result: events.Fail, Reason: problem.Where + ": " + problem.Message})
 	}
 	return len(report.Problems) == 0, nil
+}
+
+// cameWith says how much of a page that is too long was on main before. Two branches that each had
+// room can be too long together, and the second one then looks like the only cause.
+func cameWith(ctx context.Context, root string) string {
+	var notes []string
+	for page, limit := range map[string]int{"CLAUDE.md": claudeMax, hotPage: hotMax} {
+		now, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(page)))
+		if err != nil || utf8.RuneCount(now) <= limit {
+			continue
+		}
+		before, err := git.Output(ctx, root, "show", "origin/main:"+page)
+		if err != nil {
+			continue // No origin, or the page is new.
+		}
+		notes = append(notes, fmt.Sprintf("%s has %d characters on origin/main already, so this branch only brings %d. Shorten what is old", page, utf8.RuneCountInString(before), utf8.RuneCount(now)-utf8.RuneCountInString(before)))
+	}
+	slices.Sort(notes)
+	return strings.Join(notes, "\n")
 }
 
 func newestCommit(ctx context.Context, root string) time.Time {
