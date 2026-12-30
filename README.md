@@ -198,7 +198,7 @@ istack compares the files, so nobody can call their own change light. `harness/c
 2. refuses a pull request that is closed, a draft, from a fork or based on another branch than `main`, and a checkout with uncommitted changes,
 3. brings the newest `main` into the branch,
 4. holds the pull request to its rules, before any slow check,
-5. runs every check, or uses the pass from the last 7 days when one covers exactly these files, from this machine or another one,
+5. runs every check, or uses the pass from the last 7 days when one covers exactly these files, from this machine or another one. After [a small repair](#after-a-small-repair) only some tests run again,
 6. pushes, waits for GitHub, and refuses when a check on GitHub failed or is still running,
 7. writes the proof into the pull request, under `## Local checks`,
 8. merges that commit and no other, with a merge commit,
@@ -212,6 +212,28 @@ When it refuses, it prints `Not merged:` and what to do.
 
 It works in a Claude Code session in the cloud too. It asks GitHub through `gh api`, which those sessions may use, and not through `gh pr`, which they may not.
 
+### After a small repair
+
+A full run of the tests can take a quarter of an hour, and what fails in it is often the test. So `istack merge` doesn't repeat all of them after a small repair. It takes the newest full run on the branch and runs again:
+
+- the test files that failed in it, or in a shorter run since,
+- the test files that the changed files touch, which `vitest related` finds through their imports, and the ones that name a changed file.
+
+Every other check, such as the linter, runs in full each time, and nothing is merged while one of these tests fails. The summary in the pull request says what ran fully, on which commit, and what only ran again.
+
+Every test runs when:
+
+- the program changed by more than 50 lines or in more than 5 files since the full run, all repairs and what came in from `main` counted together. Tests, `light:` files and pages in `docs/` don't count.
+- a `guards:` file changed, or one that isn't TypeScript or JavaScript, such as a database migration or a stylesheet, unless it is a test, a `light:` file or a page.
+- more than 10 test files failed, one that failed is gone, or something failed outside the tests.
+- the full run is older than 7 days, or is in `main` already. So each pull request, or each group merged at once, has a full run of its own.
+
+The full run counts on every machine, also on a new one in the cloud, once the branch it ran on is pushed.
+
+`istack check` always runs every test. The shorter way needs the test command to be `vitest run`, with or without `npx`, `pnpm exec` or the like in front, and no options. Any other command runs in full each time.
+
+What can slip through: vitest can't see which tests open a screen in a browser. A screen that was changed after the full run is tried only by the tests that failed, and the summary names it.
+
 ### Several at once
 
 `istack merge 12 14 15` joins these pull requests in one branch, in this order, on top of the newest `main`. It checks them together once, however many there are, and merges the branch through a pull request of its own. GitHub then shows each of them as merged. Run it in any clean checkout; it comes back to the branch you were on.
@@ -223,7 +245,7 @@ It works in a Claude Code session in the cloud too. It asks GitHub through `gh a
 
 ### Several machines
 
-What every machine has to know is kept in a branch of its own on GitHub, `istack-ledger`: whose turn it is to merge, and which files passed. It holds no code and shares no history with `main`. Don't merge or delete it.
+What every machine has to know is kept in a branch of its own on GitHub, `istack-ledger`: whose turn it is to merge, which files passed, and which tests failed in a full run. It holds no code and shares no history with `main`. Don't merge or delete it.
 
 - One machine merges at a time. It gives a sign of life every 2 minutes. One that was silent for 10 minutes, such as a laptop that slept, loses its turn, and finds that out before it merges.
 - The branch's commits tell how each merge ended: `Done`, or `Not merged` and why. `Ended` means that a fault came after GitHub was asked to merge, so look at the pull request. An `istack` up to v0.9.1 wrote `Done` every time.

@@ -51,8 +51,8 @@ var (
 // What a "Kind:" line says, in the words a failure explains.
 const kindMeans = `"Kind: feature" (people can do something new), "Kind: fix" (something worked wrong) or "Kind: other" (the rest). More than one can fit: "Kind: feature, fix"`
 
-// The files every project's own guards live in.
-var guardFiles = []string{config.Path, ".claude/settings.json", ".githooks"}
+// GuardFiles is where every project's own guards live.
+var GuardFiles = []string{config.Path, ".claude/settings.json", ".githooks"}
 
 // Ways to switch a test or a lint rule off from inside the code, in the languages people use.
 var switchedOff = regexp.MustCompile(strings.Join([]string{
@@ -396,7 +396,7 @@ func (c change) onto() string {
 
 // guards: a change that loosens what checks the code says so.
 func (c change) guards() (bool, string, error) {
-	loosened, err := c.changed(anyChange, slices.Concat(guardFiles, c.cfg.Guards)...)
+	loosened, err := c.changed(anyChange, slices.Concat(GuardFiles, c.cfg.Guards)...)
 	if err != nil {
 		return false, "", err
 	}

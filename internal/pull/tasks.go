@@ -41,7 +41,7 @@ func Light(ctx context.Context, root string, cfg config.Config, base string) (st
 	if err != nil {
 		return "", err
 	}
-	strict, err := touched(slices.Concat(guardFiles, cfg.Guards, cfg.Tests)...)
+	strict, err := touched(slices.Concat(GuardFiles, cfg.Guards, cfg.Tests)...)
 	if err != nil {
 		return "", err
 	}

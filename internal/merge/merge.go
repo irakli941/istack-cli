@@ -160,6 +160,9 @@ func try(ctx context.Context, o check.Options, request pull.Request, turn *ledge
 	if err != nil {
 		return false, err
 	}
+	if o.Base, err = git.Output(ctx, o.Root, "rev-parse", "FETCH_HEAD"); err != nil {
+		return false, err
+	}
 	summary, err := checked(ctx, cfg, o)
 	if err != nil {
 		return false, err
