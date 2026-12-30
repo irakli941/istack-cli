@@ -16,6 +16,7 @@ import (
 	"github.com/irakli941/istack-cli/internal/config"
 	"github.com/irakli941/istack-cli/internal/events"
 	"github.com/irakli941/istack-cli/internal/git"
+	"github.com/irakli941/istack-cli/internal/place"
 	"github.com/irakli941/istack-cli/internal/pull"
 	"github.com/irakli941/istack-cli/internal/shell"
 )
@@ -114,7 +115,7 @@ func (r *run) fail(name string) {
 func (r *run) checks(ctx context.Context) error {
 	first := len(r.summary)
 	if r.failed == "" {
-		held, err := takePlace(ctx, r.Stdout)
+		held, err := place.Take(ctx, r.Stdout)
 		if err != nil {
 			return err
 		}
@@ -182,6 +183,9 @@ func (r *run) check(ctx context.Context, c config.Check) error {
 		r.summary = append(r.summary, fmt.Sprintf("- FAIL %s: %ds", c.Name, took))
 		if log != "" {
 			fmt.Fprintf(r.Stdout, "%s\nFAIL, %ds. The whole output: %s\n", result.Tail, took, log)
+		}
+		if others := busy(ctx); others != "" {
+			fmt.Fprintln(r.Stdout, others)
 		}
 	}
 	r.record(c.Name, result.Reason)

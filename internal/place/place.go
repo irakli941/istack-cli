@@ -1,4 +1,5 @@
-package check
+// Package place limits how many test runs go at once on one machine.
+package place
 
 import (
 	"context"
@@ -16,11 +17,11 @@ import (
 // placesEnv names the variable that lists the ports to use as places, separated by commas.
 const placesEnv = "ISTACK_PLACES"
 
-// takePlace waits for a place. At most two runs go at once on one machine; more starve each
+// Take waits for a place. At most two runs go at once on one machine; more starve each
 // other. A place is a local port this process holds. The system frees it when the process
 // ends, however it ends, so a dead run can't keep one. Projects that use the same ports share
 // the limit.
-func takePlace(ctx context.Context, out io.Writer) (io.Closer, error) {
+func Take(ctx context.Context, out io.Writer) (io.Closer, error) {
 	ports, err := places(os.Getenv(placesEnv))
 	if err != nil {
 		return nil, err
@@ -37,7 +38,7 @@ func takePlace(ctx context.Context, out io.Writer) (io.Closer, error) {
 			}
 		}
 		if !told {
-			fmt.Fprintln(out, "Other check runs are going on this machine. Waiting for a place...")
+			fmt.Fprintln(out, "Other istack runs are testing on this machine. Waiting for a place...")
 		}
 		select {
 		case <-ctx.Done():

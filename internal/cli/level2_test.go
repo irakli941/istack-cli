@@ -655,6 +655,16 @@ func TestProve(t *testing.T) {
 		code, out = p.istack("merge", "7")
 		expect(t, code, out, cli.OK, "- pass fix: without the fix, `"+test+"` fails")
 	})
+	t.Run("waits for a place like a check does", func(t *testing.T) {
+		p := fixed(t)
+		other, err := net.Listen("tcp", "127.0.0.1:"+os.Getenv("ISTACK_PLACES"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(300*time.Millisecond, func() { _ = other.Close() })
+		code, out := p.istack("prove", "--failure", "bug", test)
+		expect(t, code, out, cli.OK, "Waiting for a place...\n> with the fix", "proved: ")
+	})
 	t.Run("keeps the proof when only docs/ changes after it", func(t *testing.T) {
 		p := fixed(t)
 		p.write("docs/log.md", "a decision\n")

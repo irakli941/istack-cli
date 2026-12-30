@@ -95,7 +95,9 @@ after infra: terraform apply
 
 At level 2 a check that passes prints one line. When its output has warnings, that line counts them and names the log. A check that fails prints the last 100 lines of its output and the path of the whole log, so the reason is what Claude reads and not the 2,000 lines above it.
 
-At most two `istack check` runs go at once on one machine. A third run waits. Each run holds a local port, 24391 or 24392, until it ends. Set `ISTACK_PLACES` to a list of ports, such as `ISTACK_PLACES=24393`, to change the limit.
+At most two runs of `istack check`, `istack merge` or `istack prove` test at once on one machine. A third run waits. Each run holds a local port, 24391 or 24392, until it ends. Set `ISTACK_PLACES` to a list of ports, such as `ISTACK_PLACES=24393`, to change the limit.
+
+When one run fills the machine, such as one with browser tests, let them go one at a time: `"env": {"ISTACK_PLACES": "24391"}` in the project's `.claude/settings.json` does that for every session. istack can't hold back tests that are started without it. When a check fails while other programs keep half the machine busy, it names them.
 
 ## Formatting
 

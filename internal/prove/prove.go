@@ -18,6 +18,7 @@ import (
 
 	"github.com/irakli941/istack-cli/internal/config"
 	"github.com/irakli941/istack-cli/internal/git"
+	"github.com/irakli941/istack-cli/internal/place"
 	"github.com/irakli941/istack-cli/internal/shell"
 )
 
@@ -122,6 +123,12 @@ func Run(ctx context.Context, root string, cfg config.Config, t Trial, out io.Wr
 		return t.run(ctx, root, scratch, reader, out)
 	}
 
+	// A test that runs out of time beside a whole test run would prove the wrong thing.
+	held, err := place.Take(ctx, out)
+	if err != nil {
+		return false, err
+	}
+	defer held.Close()
 	with, err := try("with the fix")
 	if err != nil {
 		return false, err

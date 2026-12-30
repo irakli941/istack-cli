@@ -357,7 +357,18 @@ func TestCheck(t *testing.T) {
 		}
 		time.AfterFunc(300*time.Millisecond, func() { _ = other.Close() })
 		code, out := r.istack("check")
-		expect(t, code, out, cli.OK, "Other check runs are going on this machine. Waiting for a place...\n", "- pass test")
+		expect(t, code, out, cli.OK, "Other istack runs are testing on this machine. Waiting for a place...\n", "- pass test")
+	})
+	t.Run("says what else was busy when a check fails", func(t *testing.T) {
+		r := newRepo(t)
+		r.write("harness/checks", "istack: 1\ncheck lint: true\ncheck test: false\n")
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\necho '99999.0 /usr/bin/node'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		code, out := r.istack("check")
+		expect(t, code, out, cli.Failed, "cores busy right after it: node. If a time limit ran out", "- FAIL test")
 	})
 	t.Run("stops on Ctrl-C", func(t *testing.T) {
 		r := newRepo(t)
