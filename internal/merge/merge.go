@@ -47,8 +47,23 @@ func refuse(format string, args ...any) error { return RefusedError{fmt.Sprintf(
 
 // Run merges pull request o.PR. It returns a RefusedError when the pull request is not ready.
 func Run(ctx context.Context, o check.Options) error {
+	// Another merge in this very checkout changes the files and FETCH_HEAD, so nothing here can be
+	// read until it is done.
+	mine, err := git.Output(ctx, o.Root, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	here, err := takeTurn(ctx, filepath.Join(mine, "istack-merge.lock"), o.Stdout, func() error { return nil })
+	if err != nil {
+		return err
+	}
+	defer here.Close()
 	// Two merges at once would each check a main the other is about to change.
-	turn, err := takeTurn(ctx, o.Root, o.Stdout, func() error {
+	folder, err := git.Keep(ctx, o.Root)
+	if err != nil {
+		return err
+	}
+	turn, err := takeTurn(ctx, filepath.Join(folder, "merge.lock"), o.Stdout, func() error {
 		_, err := allowed(ctx, o)
 		return err
 	})
@@ -219,6 +234,16 @@ func allowed(ctx context.Context, o check.Options) (pull.Request, error) {
 	request, err := ready(ctx, o)
 	if err != nil {
 		return pull.Request{}, err
+	}
+	// A base with other rules is brought in first: a branch from before them would be held to the
+	// old ones.
+	newest, err := git.Fetch(ctx, o.Root, request.Base)
+	if err != nil {
+		return pull.Request{}, err
+	}
+	newRules, err := git.Output(ctx, o.Root, "diff", "--name-only", "HEAD..."+newest, "--", config.Path)
+	if err != nil || newRules != "" {
+		return request, err
 	}
 	cfg, err := config.Load(o.Root)
 	if err != nil {
@@ -410,15 +435,11 @@ func withProof(body, proof string) string {
 	return strings.TrimRight(body, "\r\n") + "\n\n## Local checks\n" + block + "\n"
 }
 
-// takeTurn waits until no other merge of this repository is going on. The system lets go of the
+// takeTurn waits until no other merge holds the lock. The system lets go of the
 // lock when the process ends, however it ends. Before it waits it asks worthIt, because a pull
 // request that would be refused should hear so now and not minutes later.
-func takeTurn(ctx context.Context, root string, out io.Writer, worthIt func() error) (io.Closer, error) {
-	folder, err := git.Keep(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(filepath.Join(folder, "merge.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+func takeTurn(ctx context.Context, lock string, out io.Writer, worthIt func() error) (io.Closer, error) {
+	file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}

@@ -64,7 +64,9 @@ func Run(ctx context.Context, cfg config.Config, o Options) (bool, error) {
 		return false, err
 	}
 	if o.PR != 0 && cfg.Level < 2 && r.failed == "" {
-		r.verdict(pull.Screens(ctx, o.Root, cfg, o.PR, o.Stderr))
+		for _, v := range pull.Level1(ctx, o.Root, cfg, o.PR, o.Stderr) {
+			r.verdict(v)
+		}
 	}
 
 	// The line without a check closes the run. A run that was stopped never writes it.

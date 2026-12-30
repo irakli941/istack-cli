@@ -463,6 +463,14 @@ func TestCheckScreens(t *testing.T) {
 		code, out := r.istack("check", "--pr", "7")
 		expect(t, code, out, cli.OK, "- pass screens: no screens listed in harness/checks")
 	})
+	t.Run("fails with conflict marks, also without screens", func(t *testing.T) {
+		r := pullRequest(t, "## Why")
+		r.write("harness/checks", passing)
+		r.write("src/code.txt", "<<<<<<< HEAD\nours\n")
+		r.commit("settle main")
+		code, out := r.istack("check", "--pr", "7")
+		expect(t, code, out, cli.Failed, "- FAIL conflicts: git's conflict marks")
+	})
 	t.Run("fails when GitHub can't be read", func(t *testing.T) {
 		r := pullRequest(t, "")
 		code, out := r.istack("check", "--pr", "7")

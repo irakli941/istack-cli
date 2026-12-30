@@ -129,6 +129,15 @@ func Run(ctx context.Context, root string, cfg config.Config, t Trial, out io.Wr
 		return false, err
 	}
 	defer held.Close()
+	// What was read above may have changed during a long wait.
+	if err := git.Clean(ctx, root); err != nil {
+		return false, err
+	}
+	if now, err := git.Output(ctx, root, "rev-parse", "HEAD"); err != nil {
+		return false, err
+	} else if now != head {
+		return false, errors.New("this branch got new commits while istack waited for a place. Run it again")
+	}
 	with, err := try("with the fix")
 	if err != nil {
 		return false, err

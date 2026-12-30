@@ -491,11 +491,37 @@ var firstLink = regexp.MustCompile(`^(?:\*\*)?\[[^\]]*\]\(([^)\s]+)`)
 
 // Doubled returns the start of each list line that begins like an earlier one: with the same link,
 // or the same words. git keeps both when two branches changed one line of docs/hot.md, and only
-// one of them is still true.
-func Doubled(text string) []string {
-	const alike = 30 // characters. Less, and two lines about one command look the same.
-	seen := map[string]bool{}
+// one of them is still true. What begins alike as often in before is no news, however reworded.
+func Doubled(text, before string) []string {
+	old := map[string]int{}
+	for _, line := range listLines(before) {
+		for _, key := range line.keys {
+			old[key]++
+		}
+	}
+	seen := map[string]int{}
 	var doubled []string
+	for _, line := range listLines(text) {
+		again := false
+		for _, key := range line.keys {
+			seen[key]++
+			again = again || seen[key] > max(1, old[key])
+		}
+		if again {
+			doubled = append(doubled, line.start)
+		}
+	}
+	return doubled
+}
+
+type listed struct {
+	start string
+	keys  []string // what another line about the same thing begins with too
+}
+
+func listLines(text string) []listed {
+	const alike = 30 // characters. Less, and two lines about one command look the same.
+	var lines []listed
 	for _, m := range listLine.FindAllStringSubmatch(withoutFences(text), -1) {
 		start := []rune(m[1])
 		var keys []string
@@ -506,18 +532,13 @@ func Doubled(text string) []string {
 		if link := firstLink.FindStringSubmatch(m[1]); link != nil {
 			keys = append(keys, "link "+link[1])
 		}
-		if slices.ContainsFunc(keys, func(key string) bool { return seen[key] }) {
-			doubled = append(doubled, string(start))
-		}
-		for _, key := range keys {
-			seen[key] = true
-		}
+		lines = append(lines, listed{string(start), keys})
 	}
-	return doubled
+	return lines
 }
 
 func (s *site) doubled() {
-	for _, start := range Doubled(s.text[hotPage]) {
+	for _, start := range Doubled(s.text[hotPage], "") {
 		s.warning(hotPage, `"%s…" begins like a line above it. When both came together in a merge, make them one that is true now`, start)
 	}
 }

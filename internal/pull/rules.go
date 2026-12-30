@@ -40,11 +40,12 @@ var (
 	finding       = regexp.MustCompile(`(?m)^(?:[-*+]|\d+[.)])[ \t]+.*`)
 	answered      = regexp.MustCompile(`(?i)^\S+[ \t]+(?:fixed|later|dismissed)` + reason)
 	noFindings    = regexp.MustCompile(`(?im)^(?:[-*+][ \t]+)?(?:(?:one|two|three|\d+)[ \t]+(?:rounds?|pass(?:es)?)[:,][ \t]*)?no findings(?:[ \t]*[.:;,(].*|[ \t]+(?:from|in|on|by|after|at|for|left)\b.*)?[ \t]*$`)
-	notYet        = regexp.MustCompile(`(?i)\byet\b`)
-	kindLine      = regexp.MustCompile(`(?m)^Kind:(.*)$`)
-	feature       = regexp.MustCompile(`(?i)^feat(ure)?\b`)
-	noTest        = regexp.MustCompile(`(?m)^No test` + reason)
-	tried         = regexp.MustCompile(`(?m)^(?:Tried|Not tried)` + reason)
+	// "yet" in the claim itself, or a word that nothing was run. What else the line says is free.
+	notYet   = regexp.MustCompile(`(?i)^(?:[^.:;]|[.:;]\S)*\byet\b|\bnot[ \t]+(?:been[ \t]+)?(?:run|reviewed|started|done)[ \t]+yet\b`)
+	kindLine = regexp.MustCompile(`(?m)^Kind:(.*)$`)
+	feature  = regexp.MustCompile(`(?i)^feat(ure)?\b`)
+	noTest   = regexp.MustCompile(`(?m)^No test` + reason)
+	tried    = regexp.MustCompile(`(?m)^(?:Tried|Not tried)` + reason)
 )
 
 // What a "Kind:" line says, in the words a failure explains.
@@ -152,7 +153,8 @@ func Rules(ctx context.Context, root string, cfg config.Config, r Request, log e
 	return verdicts, nil
 }
 
-// doubled finds lines of docs/hot.md that begin like another one and didn't on the base.
+// doubled finds lines of docs/hot.md that begin like another one and didn't where the branch left
+// its base. The base may have settled an old pair since, and that comes in with the merge.
 func (c change) doubled() ([]string, error) {
 	const hot = "docs/hot.md"
 	changed, err := c.changed("AMRT", hot)
@@ -163,12 +165,15 @@ func (c change) doubled() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	before, err := git.Output(c.ctx, c.root, "show", c.base+":"+hot)
+	fork, err := git.Output(c.ctx, c.root, "merge-base", c.base, "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	before, err := git.Output(c.ctx, c.root, "show", fork+":"+hot)
 	if err != nil {
 		before = "" // The page is new.
 	}
-	old := docs.Doubled(before)
-	return slices.DeleteFunc(docs.Doubled(now), func(start string) bool { return slices.Contains(old, start) }), nil
+	return docs.Doubled(now, before), nil
 }
 
 // marked lists the files in which the pull request adds more of git's conflict marks than it
@@ -198,11 +203,8 @@ func (c change) marked() ([]string, error) {
 	return marked, nil
 }
 
-// Screens is the one rule of level 1. A pull request that can't be read fails it.
-func Screens(ctx context.Context, root string, cfg config.Config, number int, stderr io.Writer) Verdict {
-	if len(cfg.Screens) == 0 {
-		return Verdict{"screens", true, "no screens listed in " + config.Path}
-	}
+// Level1 holds the pull request to what level 1 asks. One that can't be read fails.
+func Level1(ctx context.Context, root string, cfg config.Config, number int, stderr io.Writer) []Verdict {
 	r, err := View(ctx, root, number, ForRules, stderr)
 	var verdicts []Verdict
 	if err == nil {
@@ -210,9 +212,9 @@ func Screens(ctx context.Context, root string, cfg config.Config, number int, st
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		return Verdict{"screens", false, fmt.Sprintf("could not read PR %d", number)}
+		return []Verdict{{"screens", false, fmt.Sprintf("could not read PR %d", number)}}
 	}
-	return verdicts[0]
+	return verdicts
 }
 
 // changed lists the files under paths the pull request changes, all of them without paths.
@@ -261,7 +263,7 @@ func (c change) review() (bool, string, error) {
 	}
 	findings := finding.FindAllString(section, -1)
 	for _, line := range findings {
-		if !answered.MatchString(line) && !noFindings.MatchString(line) {
+		if !answered.MatchString(line) && !foundNothing(line) {
 			return false, `a finding has no answer yet. Start it with "fixed:", "later:" or "dismissed:": ` + strings.TrimSpace(line), nil
 		}
 	}

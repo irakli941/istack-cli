@@ -443,3 +443,22 @@ func TestDoubledLines(t *testing.T) {
 		})
 	}
 }
+
+func TestDoubledSince(t *testing.T) {
+	const old = "- [Cleaning](cleaning.md), ready.\n- [Cleaning and tasks](cleaning.md): with screens.\n"
+	for _, c := range []struct {
+		name, text string
+		doubled    int
+	}{
+		{"an old pair", old, 0},
+		{"an old pair, reworded", "- [Cleaning](cleaning.md), ready.\n- [All of cleaning](cleaning.md): every screen is built.\n", 0},
+		{"a third line", old + "- [Cleaning](cleaning.md): part 3.\n", 1},
+		{"another pair", old + "- [Bills](bills.md): 1.\n- [Bills](bills.md): 2.\n", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := docs.Doubled(c.text, old); len(got) != c.doubled {
+				t.Errorf("%q", got)
+			}
+		})
+	}
+}
