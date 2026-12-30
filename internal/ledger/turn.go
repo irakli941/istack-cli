@@ -37,6 +37,8 @@ type holder struct {
 
 // Turn is the right to merge, held by one machine at a time.
 type Turn struct {
+	Waited bool // another machine merged first, so what was read before may be old
+
 	root string
 	mu   sync.Mutex // one sign of life at a time
 	me   holder
@@ -77,7 +79,7 @@ func Take(ctx context.Context, root, what string, pace Pace, out io.Writer, wort
 				return nil, err
 			}
 			fmt.Fprintf(out, "Another machine is merging: %s. Waiting for my turn...\n", busy.What)
-			told = true
+			told, t.Waited = true, true
 		}
 		select {
 		case <-ctx.Done():

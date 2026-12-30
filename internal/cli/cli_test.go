@@ -44,6 +44,11 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// With -race every program that ends sleeps a second first, for other threads to report. The
+	// stand-ins have none, and a merge asks the GitHub CLI many times.
+	if err := os.Setenv("GORACE", "atexit_sleep_ms=0"); err != nil {
+		panic(err)
+	}
 	os.Exit(m.Run())
 }
 

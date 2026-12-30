@@ -45,14 +45,16 @@ func refuse(format string, args ...any) error { return RefusedError{fmt.Sprintf(
 
 // Run merges pull request o.PR. It returns a RefusedError when the pull request is not ready.
 func Run(ctx context.Context, o check.Options) error {
-	return inTurn(ctx, o, fmt.Sprintf("PR %d", o.PR), func() error {
-		_, err := allowed(ctx, o)
+	var request pull.Request
+	look := func() (err error) {
+		request, err = allowed(ctx, o)
 		return err
-	}, func(turn *ledger.Turn) error {
-		// Also after a wait: the other merge moved the base, and the pull request may have changed.
-		request, err := allowed(ctx, o)
-		if err != nil {
-			return err
+	}
+	return inTurn(ctx, o, fmt.Sprintf("PR %d", o.PR), look, func(turn *ledger.Turn) error {
+		if turn.Waited { // The other merge moved the base, and the pull request may have changed.
+			if err := look(); err != nil {
+				return err
+			}
 		}
 		return retry(request.Base, func() (bool, error) { return try(ctx, o, request, turn) })
 	})
@@ -82,7 +84,8 @@ func inTurn(ctx context.Context, o check.Options, what string, worthIt func() er
 		return err
 	}
 	defer machine.Close()
-	// Asked first, so a merge that is refused takes no turn from another machine.
+	// Asked again after a wait on this machine, and before the turn, so a merge that is refused takes
+	// none from another machine.
 	if err := worthIt(); err != nil {
 		return err
 	}
