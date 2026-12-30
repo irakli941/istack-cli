@@ -3,18 +3,15 @@
 package merge
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +19,7 @@ import (
 	"github.com/irakli941/istack-cli/internal/check"
 	"github.com/irakli941/istack-cli/internal/config"
 	"github.com/irakli941/istack-cli/internal/git"
+	"github.com/irakli941/istack-cli/internal/ledger"
 	"github.com/irakli941/istack-cli/internal/pull"
 	"github.com/irakli941/istack-cli/internal/session"
 )
@@ -47,6 +45,22 @@ func refuse(format string, args ...any) error { return RefusedError{fmt.Sprintf(
 
 // Run merges pull request o.PR. It returns a RefusedError when the pull request is not ready.
 func Run(ctx context.Context, o check.Options) error {
+	return inTurn(ctx, o, fmt.Sprintf("PR %d", o.PR), func() error {
+		_, err := allowed(ctx, o)
+		return err
+	}, func(turn *ledger.Turn) error {
+		// Also after a wait: the other merge moved the base, and the pull request may have changed.
+		request, err := allowed(ctx, o)
+		if err != nil {
+			return err
+		}
+		return retry(request.Base, func() (bool, error) { return try(ctx, o, request, turn) })
+	})
+}
+
+// inTurn calls run while no other merge of this repository goes on: not in this checkout, not on
+// this machine and not on another one. Before it waits long it asks worthIt.
+func inTurn(ctx context.Context, o check.Options, what string, worthIt func() error, run func(*ledger.Turn) error) (err error) {
 	// Another merge in this very checkout changes the files and FETCH_HEAD, so nothing here can be
 	// read until it is done.
 	mine, err := git.Output(ctx, o.Root, "rev-parse", "--absolute-git-dir")
@@ -63,32 +77,41 @@ func Run(ctx context.Context, o check.Options) error {
 	if err != nil {
 		return err
 	}
-	turn, err := takeTurn(ctx, filepath.Join(folder, "merge.lock"), o.Stdout, func() error {
-		_, err := allowed(ctx, o)
-		return err
-	})
+	machine, err := takeTurn(ctx, filepath.Join(folder, "merge.lock"), o.Stdout, worthIt)
 	if err != nil {
 		return err
 	}
-	defer turn.Close()
+	defer machine.Close()
+	// Asked first, so a merge that is refused takes no turn from another machine.
+	if err := worthIt(); err != nil {
+		return err
+	}
+	turn, err := ledger.Take(ctx, o.Root, what+" on "+ledger.Here(), ledger.Usual, o.Stdout, worthIt)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if problem := turn.Release(ctx); problem != nil {
+			fmt.Fprintf(o.Stderr, "could not give the turn to merge back, so another machine waits up to %s for it: %v\n", ledger.Usual.Stale, problem)
+		}
+	}()
+	return run(turn)
+}
 
-	// Also after a wait: the other merge moved the base, and the pull request may have changed.
-	request, err := allowed(ctx, o)
-	if err != nil {
-		return err
-	}
+// retry merges until the base stood still for one whole try.
+func retry(base string, once func() (merged bool, err error)) error {
 	for range maxTries {
-		merged, err := try(ctx, o, request)
+		merged, err := once()
 		if merged || err != nil {
 			return err
 		}
 	}
-	return refuse("%s changed %d times while the checks ran. Try again when it is quiet", request.Base, maxTries)
+	return refuse("%s changed %d times while the checks ran. Try again when it is quiet", base, maxTries)
 }
 
 // try merges once. It reports false when the base moved on, so what was checked is not what
 // would be merged.
-func try(ctx context.Context, o check.Options, request pull.Request) (merged bool, err error) {
+func try(ctx context.Context, o check.Options, request pull.Request, turn *ledger.Turn) (merged bool, err error) {
 	if err := bringIn(ctx, o, request.Base); err != nil {
 		return false, err
 	}
@@ -113,10 +136,6 @@ func try(ctx context.Context, o check.Options, request pull.Request) (merged boo
 	if err != nil {
 		return false, err
 	}
-	lines := []string{summary}
-	for _, v := range verdicts {
-		lines = append(lines, fmt.Sprintf("- pass %s: %s", v.Rule, v.Note))
-	}
 	onTop, err := onNewest(ctx, o.Root, request.Base)
 	if !onTop || err != nil {
 		return false, err
@@ -125,9 +144,9 @@ func try(ctx context.Context, o check.Options, request pull.Request) (merged boo
 	if err != nil {
 		return false, err
 	}
-	// Last, so it is also the last thing the merge prints.
-	lines = append(lines, steps...)
-	if merged, err = land(ctx, o, request, strings.Join(lines, "\n")); !merged || err != nil || !finished {
+	// The steps go last, so they are also the last thing the merge prints.
+	lines := slices.Concat([]string{summary}, passes(verdicts), steps)
+	if merged, err = land(ctx, o, request, strings.Join(lines, "\n"), turn, false); !merged || err != nil || !finished {
 		return merged, err
 	}
 	fmt.Fprintln(o.Stdout, "\nThis session's task is merged. Say so to the person, and leave the next task to a fresh session (one task per session). When the person gave this session more than one, go on, and write \"Same session: <why>\" in the next pull request")
@@ -136,6 +155,14 @@ func try(ctx context.Context, o check.Options, request pull.Request) (merged boo
 		fmt.Fprintf(o.Stderr, "could not note that this session finished a task: %v\n", err)
 	}
 	return true, nil
+}
+
+func passes(verdicts []pull.Verdict) []string {
+	var lines []string
+	for _, v := range verdicts {
+		lines = append(lines, fmt.Sprintf("- pass %s: %s", v.Rule, v.Note))
+	}
+	return lines
 }
 
 // finishes reports whether merging this branch finishes the task of a Claude Code session. Pages
@@ -194,25 +221,18 @@ func ready(ctx context.Context, o check.Options) (pull.Request, error) {
 	if err := git.Clean(ctx, o.Root); err != nil {
 		return pull.Request{}, RefusedError{err.Error()}
 	}
-	request, err := pull.View(ctx, o.Root, o.PR, pull.ForMerge, o.Stderr)
+	request, err := pull.ForMerge(ctx, o.Root, o.PR)
 	if err != nil {
 		return pull.Request{}, err
 	}
 	branch, err := git.Output(ctx, o.Root, "branch", "--show-current")
-	switch {
-	case err != nil:
+	if err != nil {
 		return pull.Request{}, err
-	case request.State == "MERGED":
-		return pull.Request{}, refuse("PR %d is in %s already, so there is nothing left to merge. Commits made after that need a new pull request", o.PR, request.Base)
-	case request.State != "OPEN":
-		return pull.Request{}, refuse("PR %d is %s", o.PR, strings.ToLower(request.State))
-	case request.Draft:
-		return pull.Request{}, refuse("PR %d is a draft. When it is done: gh pr ready %d", o.PR, o.PR)
-	case request.Fork:
-		return pull.Request{}, refuse("PR %d comes from a fork, so someone else's code would run here. Read it and merge it on GitHub", o.PR)
-	case request.Base != "main":
-		return pull.Request{}, refuse("PR %d would go into %s and never reach main. Merge that one first, then: gh pr edit %d --base main", o.PR, request.Base, o.PR)
-	case request.Branch != branch:
+	}
+	if err := open(request); err != nil {
+		return pull.Request{}, err
+	}
+	if request.Branch != branch {
 		return pull.Request{}, refuse("PR %d is the branch %s and this checkout is on %s. Go to its checkout first", o.PR, request.Branch, cmp.Or(branch, "no branch"))
 	}
 	if _, err := git.Fetch(ctx, o.Root, branch); err != nil {
@@ -226,6 +246,24 @@ func ready(ctx context.Context, o check.Options) (pull.Request, error) {
 		return pull.Request{}, refuse("PR %d has commits this checkout doesn't. Run: git pull --no-rebase origin %s", o.PR, branch)
 	}
 	return request, nil
+}
+
+// open refuses a pull request that can't go into main whatever it holds.
+func open(request pull.Request) error {
+	n := request.Number
+	switch {
+	case request.State == "MERGED":
+		return refuse("PR %d is in %s already, so there is nothing left to merge. Commits made after that need a new pull request", n, request.Base)
+	case request.State != "OPEN":
+		return refuse("PR %d is %s", n, strings.ToLower(request.State))
+	case request.Draft:
+		return refuse("PR %d is a draft. When it is done, mark it ready for review on GitHub", n)
+	case request.Fork:
+		return refuse("PR %d comes from a fork, so someone else's code would run here. Read it and merge it on GitHub", n)
+	case request.Base != "main":
+		return refuse("PR %d would go into %s and never reach main. Merge that one first, then: gh api -X PATCH repos/{owner}/{repo}/pulls/%d -f base=main", n, request.Base, n)
+	}
+	return nil
 }
 
 // allowed reads the pull request and holds the branch to the rules as it is, before the base comes in. So a refusal leaves the
@@ -281,13 +319,19 @@ func bringIn(ctx context.Context, o check.Options, base string) error {
 	if problem == nil {
 		return nil
 	}
-	back := context.WithoutCancel(ctx)
-	clashes, _ := git.Output(back, o.Root, "diff", "--name-only", "--diff-filter=U")
-	_, _ = git.Output(back, o.Root, "merge", "--abort")
+	clashes := undo(ctx, o.Root)
 	if clashes == "" {
 		return problem
 	}
 	return refuse("%s and this branch change the same lines. Run: git merge origin/%s, settle them, commit, then try again\n%s", base, base, clashes)
+}
+
+// undo takes a merge that stopped back, and names the files that clashed.
+func undo(ctx context.Context, root string) (clashes string) {
+	back := context.WithoutCancel(ctx)
+	clashes, _ = git.Output(back, root, "diff", "--name-only", "--diff-filter=U")
+	_, _ = git.Output(back, root, "merge", "--abort")
+	return clashes
 }
 
 // checked makes sure every check passed on exactly the files of this commit.
@@ -296,7 +340,7 @@ func checked(ctx context.Context, cfg config.Config, o check.Options) (summary s
 		return "", err
 	}
 	if summary != "" {
-		fmt.Fprintln(o.Stdout, "Every check already passed on exactly these files")
+		fmt.Fprintf(o.Stdout, "Every check already passed on exactly these files\n%s\n", summary)
 		return summary, nil
 	}
 	o.PR = 0 // Its rules are held already.
@@ -317,9 +361,10 @@ func checked(ctx context.Context, cfg config.Config, o check.Options) (summary s
 }
 
 // land pushes the checked commit, waits until GitHub has it, writes the summary into the pull
-// request and merges that commit and no other. It reports false when the base moved on while
+// request and merges that commit and no other. fresh says that the commit was pushed a moment ago,
+// so GitHub's checks on it may not have started. It reports false when the base moved on while
 // GitHub was catching up.
-func land(ctx context.Context, o check.Options, request pull.Request, summary string) (merged bool, err error) {
+func land(ctx context.Context, o check.Options, request pull.Request, summary string, turn *ledger.Turn, fresh bool) (merged bool, err error) {
 	head, err := git.Output(ctx, o.Root, "rev-parse", "HEAD")
 	if err != nil {
 		return false, err
@@ -330,7 +375,7 @@ func land(ctx context.Context, o check.Options, request pull.Request, summary st
 			return false, err
 		}
 	}
-	seen, err := settled(ctx, o, head, pushed, len(request.Checks) > 0)
+	seen, err := settled(ctx, o, head, pushed || fresh, len(request.Checks) > 0)
 	if err != nil {
 		return false, err
 	}
@@ -341,30 +386,91 @@ func land(ctx context.Context, o check.Options, request pull.Request, summary st
 	case len(failed) > 0:
 		return false, refuse("GitHub's own checks failed: %s", strings.Join(failed, ", "))
 	case len(running) > 0:
-		return false, refuse("GitHub's own checks are still running. Wait with: gh pr checks %d --watch, then try again. The checks here won't run twice", o.PR)
+		return false, refuse("GitHub's own checks are still running. Try again when they are done. The checks here won't run twice")
 	}
 
 	proof := fmt.Sprintf("Checked by `istack merge` on %s, %s\n%s", head[:9], time.Now().UTC().Format("2006-01-02 15:04 UTC"), summary)
-	if err := gh(ctx, o, withProof(seen.Body, proof), "pr", "edit", strconv.Itoa(o.PR), "--body-file", "-"); err != nil {
+	if err := pull.Rewrite(ctx, o.Root, o.PR, withProof(seen.Body, proof)); err != nil {
 		return false, err
 	}
-	// The last look before the merge, because GitHub only compares the branch and not the base.
+	// The last looks before the merge, because GitHub only compares the branch and not the base:
+	// this machine still has the turn, so no other merge can come between, and main stood still.
+	if err := turn.Hold(ctx); err != nil {
+		if errors.Is(err, ledger.ErrLost) {
+			return false, RefusedError{err.Error()}
+		}
+		return false, err
+	}
 	if onTop, err := onNewest(ctx, o.Root, request.Base); !onTop || err != nil {
 		return false, err
 	}
-	if err := gh(ctx, o, "", "pr", "merge", strconv.Itoa(o.PR), "--merge", "--match-head-commit", head); err != nil {
+	if err := pull.Merge(ctx, o.Root, o.PR, head); err != nil {
 		return false, err
 	}
-	// A repository with a merge queue takes the request and merges later, or never.
-	after, err := pull.View(ctx, o.Root, o.PR, pull.ForMerge, o.Stderr)
-	if err != nil {
-		return false, fmt.Errorf("GitHub took the merge of PR %d, but whether it is merged can't be read. See: gh pr view %d (%w)", o.PR, o.PR, err)
-	}
-	if after.State != "MERGED" {
-		return false, refuse("GitHub put PR %d in its merge queue and has not merged it yet. Watch it with: gh pr view %d", o.PR, o.PR)
+	if err := confirmed(ctx, o, request.Base, head); err != nil {
+		return false, err
 	}
 	fmt.Fprintf(o.Stdout, "\nMerged PR %d into %s\n%s\n", o.PR, request.Base, proof)
 	return true, nil
+}
+
+// confirmed asks GitHub what became of the merge: the pull request is merged, the base has the
+// commit, and the files there are the ones that were checked.
+func confirmed(ctx context.Context, o check.Options, base, head string) error {
+	var after pull.Request
+	var err error
+	for try := range 3 {
+		if try > 0 { // GitHub's answers can lag a moment behind its own merge.
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+		if after, err = pull.View(ctx, o.Root, o.PR); err != nil {
+			continue
+		}
+		if after.State != "MERGED" {
+			// A repository with a merge queue takes the request and merges later, or never.
+			err = refuse("GitHub put PR %d in its merge queue and has not merged it yet. Look at the pull request on GitHub", o.PR)
+			continue
+		}
+		if err = holds(ctx, o.Root, base, head, after.MergeCommit); err == nil {
+			break
+		}
+	}
+	if _, refused := errors.AsType[RefusedError](err); refused {
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("GitHub took the merge of PR %d, but what became of it can't be read. Look at the pull request on GitHub (%w)", o.PR, err)
+	}
+	other, err := git.Output(ctx, o.Root, "diff", "--name-only", head, after.MergeCommit)
+	if err != nil {
+		return err
+	}
+	if other != "" {
+		return fmt.Errorf("PR %d is merged, but %s moved in the last second, so together they were not checked. Run istack check on the newest %s now. Files that differ:\n%s", o.PR, base, base, other)
+	}
+	return nil
+}
+
+// holds makes sure that the base on GitHub has these commits.
+func holds(ctx context.Context, root, base string, commits ...string) error {
+	newest, err := git.Fetch(ctx, root, base)
+	if err != nil {
+		return err
+	}
+	for _, commit := range commits {
+		in, err := git.Contains(ctx, root, newest, commit)
+		if err != nil {
+			return err
+		}
+		if !in {
+			return fmt.Errorf("%s doesn't hold %s", base, commit)
+		}
+	}
+	return nil
 }
 
 // settled waits until GitHub knows the pushed commit and whether it can be merged. A pull
@@ -374,7 +480,7 @@ func settled(ctx context.Context, o check.Options, head string, pushed, hadCheck
 	started := time.Now()
 	_, noWorkflows := os.Stat(filepath.Join(o.Root, ".github", "workflows"))
 	for {
-		seen, err := pull.View(ctx, o.Root, o.PR, pull.ForMerge, o.Stderr)
+		seen, err := pull.ForMerge(ctx, o.Root, o.PR)
 		if err != nil {
 			return pull.Request{}, err
 		}
@@ -398,18 +504,6 @@ func settled(ctx context.Context, o check.Options, head string, pushed, hadCheck
 		case <-time.After(2 * time.Second):
 		}
 	}
-}
-
-func gh(ctx context.Context, o check.Options, stdin string, args ...string) error {
-	cmd := exec.CommandContext(ctx, "gh", args...)
-	cmd.Dir = o.Root
-	cmd.Stdin = strings.NewReader(stdin)
-	var said bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &said, &said
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("gh %s: %w: %s", strings.Join(args[:2], " "), err, strings.TrimSpace(said.String()))
-	}
-	return nil
 }
 
 const (

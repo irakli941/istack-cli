@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/irakli941/istack-cli/internal/git"
+	"github.com/irakli941/istack-cli/internal/ledger"
 )
 
 const (
@@ -36,8 +38,14 @@ func keepPass(ctx context.Context, root, tree string, summary []string) error {
 	return os.WriteFile(filepath.Join(folder, tree), []byte(strings.Join(summary, "\n")), 0o600)
 }
 
-// Passed returns the summary of the run that passed on exactly the files of the newest commit,
-// or "" when there was none.
+// sharePass tells every other machine the same.
+func sharePass(ctx context.Context, root, tree, commit string, summary []string) error {
+	where := fmt.Sprintf("Every check passed on these files on %s, %s, %s", ledger.Here(), commit, now())
+	return ledger.Keep(ctx, root, passes, tree, where+"\n"+strings.Join(summary, "\n"))
+}
+
+// Passed returns the summary of the run that passed on exactly the files of the newest commit, on
+// this machine or another one, or "" when there was none.
 func Passed(ctx context.Context, root string) (string, error) {
 	folder, err := git.Keep(ctx, root, passes)
 	if err != nil {
@@ -50,7 +58,11 @@ func Passed(ctx context.Context, root string) (string, error) {
 	file := filepath.Join(folder, tree)
 	info, err := os.Stat(file)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && time.Since(info.ModTime()) > passLasts {
-		return "", nil
+		page, err := ledger.Open(ctx, root)
+		if err != nil {
+			return "", err
+		}
+		return page.Find(ctx, passes, tree, int(passLasts/(24*time.Hour)))
 	}
 	if err != nil {
 		return "", err

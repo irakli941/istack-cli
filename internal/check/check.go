@@ -4,6 +4,7 @@ package check
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -39,10 +40,12 @@ type run struct {
 	cfg     config.Config
 	summary []string
 	failed  string // the first check that failed
+	skipped bool   // a check said that it could not run here or had nothing to do
+	at      string // the commit it started on
 }
 
-// Run runs the checks of cfg in order and stops at the first failure. Every run also switches
-// the project's git hooks on. It reports whether every check passed.
+// Run runs the checks of cfg in order, all of them, so one run shows everything that is wrong.
+// Every run also switches the project's git hooks on. It reports whether every check passed.
 func Run(ctx context.Context, cfg config.Config, o Options) (bool, error) {
 	if _, err := git.Output(ctx, o.Root, "config", "core.hooksPath", ".githooks"); err != nil {
 		return false, err
@@ -53,7 +56,7 @@ func Run(ctx context.Context, cfg config.Config, o Options) (bool, error) {
 		}
 	}
 
-	r := &run{Options: o, cfg: cfg}
+	r := &run{Options: o, cfg: cfg, at: revision(ctx, o.Root)}
 	// The pull request's own rules answer in seconds, so they go before checks that take minutes.
 	if o.PR != 0 && cfg.Level >= 2 {
 		if err := r.pullRequest(ctx); err != nil {
@@ -75,14 +78,14 @@ func Run(ctx context.Context, cfg config.Config, o Options) (bool, error) {
 	} else {
 		r.record("", r.failed+" failed")
 	}
-	fmt.Fprintf(o.Stdout, "\n## Local checks (%s, %s)\n%s\n", revision(ctx, o.Root), now(), strings.Join(r.summary, "\n"))
+	fmt.Fprintf(o.Stdout, "\n## Local checks (%s, %s)\n%s\n", r.at, now(), strings.Join(r.summary, "\n"))
 	return r.failed == "", nil
 }
 
 func now() string { return time.Now().UTC().Format("2006-01-02 15:04 UTC") }
 
 func (r *run) pullRequest(ctx context.Context) error {
-	request, err := pull.View(ctx, r.Root, r.PR, pull.ForRules, r.Stderr)
+	request, err := pull.View(ctx, r.Root, r.PR)
 	if err != nil {
 		return err
 	}
@@ -116,39 +119,45 @@ func (r *run) fail(name string) {
 // it, the pass is kept, so the merge of the same files doesn't run them again.
 func (r *run) checks(ctx context.Context) error {
 	first := len(r.summary)
-	if r.failed == "" {
-		held, err := place.Take(ctx, r.Stdout)
-		if err != nil {
-			return err
-		}
-		defer held.Close()
-		// A check can install packages, and then a tool started beside it finds half of them.
-		fmt.Fprintln(r.Stdout, "The checks run in this folder now. Run and change nothing else in it until they are done")
+	held, err := place.Take(ctx, r.Stdout)
+	if err != nil {
+		return err
 	}
+	defer held.Close()
+	// A check can install packages, and then a tool started beside it finds half of them.
+	fmt.Fprintln(r.Stdout, "The checks run in this folder now. Run and change nothing else in it until they are done")
+	before := r.failed
+	r.failed = ""
 	clean := git.Clean(ctx, r.Root) == nil
 	files, _ := git.Output(ctx, r.Root, "rev-parse", "HEAD^{tree}")
 
 	for _, c := range r.cfg.Checks {
-		switch {
-		case r.failed != "":
-			r.summary = append(r.summary, "- not run: "+c.Name)
-		case len(config.Blanks(c.Command)) > 0:
+		if len(config.Blanks(c.Command)) > 0 {
 			r.summary = append(r.summary, fmt.Sprintf("- skip %s: not chosen yet", c.Name))
-		default:
-			if err := r.check(ctx, c); err != nil {
-				return err
-			}
+			continue
+		}
+		if err := r.check(ctx, c); err != nil {
+			return err
 		}
 	}
 
-	if r.failed != "" || !clean {
+	failed := r.failed != ""
+	r.failed = cmp.Or(before, r.failed)
+	// A broken rule of the pull request says nothing about the files.
+	if failed || !clean {
 		return nil
 	}
 	after, err := git.Output(ctx, r.Root, "rev-parse", "HEAD^{tree}")
 	if err != nil || after != files || git.Clean(ctx, r.Root) != nil {
 		return nil //nolint:nilerr // A checkout that moved while it was checked only means the pass is not kept.
 	}
-	return keepPass(ctx, r.Root, files, r.summary[first:])
+	if err := keepPass(ctx, r.Root, files, r.summary[first:]); err != nil || r.skipped {
+		return err // What another machine couldn't check may matter there.
+	}
+	if err := sharePass(ctx, r.Root, files, r.at, r.summary[first:]); err != nil {
+		fmt.Fprintf(r.Stderr, "could not tell other machines that this passed, so a merge there runs the checks again: %v\n", err)
+	}
+	return nil
 }
 
 func (r *run) check(ctx context.Context, c config.Check) error {
@@ -178,6 +187,7 @@ func (r *run) check(ctx context.Context, c config.Check) error {
 			fmt.Fprintf(r.Stdout, "pass, %ds%s\n", took, warnings(log))
 		}
 	case r.maySkip(c) && result.Skipped:
+		r.skipped = true
 		_, last, _ := cutLast(result.Tail)
 		r.summary = append(r.summary, fmt.Sprintf("- skip %s: %s", c.Name, last))
 		fmt.Fprintf(r.Stdout, "skipped: %s\n", last)

@@ -32,9 +32,10 @@ gh attestation verify istack_darwin_arm64.tar.gz --repo irakli941/istack-cli
 
 | Command | What it does |
 |---|---|
-| `istack check` | Runs every check in `harness/checks`, in order, and stops at the first failure. It ends with a summary. |
+| `istack check` | Runs every check in `harness/checks`, in order, also after one failed, so one run shows everything that is wrong. It ends with a summary. |
 | `istack check --pr <n>` | Does the same, and holds the pull request to [its rules](#pull-request-rules). It reads the pull request with `gh`. |
 | `istack merge <n>` | [Merges a pull request](#istack-merge): only the files that passed every check, on top of the newest `main`. |
+| `istack merge <n> <n> ...` | [Joins several pull requests](#several-at-once) in one branch, checks them together once and merges them all. |
 | `istack prove <command>` | [Shows that a bug fix's test catches the bug](#istack-prove): it passes with the fix and fails on its own check without it. |
 | `istack docs` | Finds broken links, orphan pages, stale pages, and pages that disagree about a feature's status. |
 | `istack doctor` | Tries the project's [guards](#what-istack-doctor-checks): the git hooks, the setting that makes git run them, and the Claude Code settings. |
@@ -179,6 +180,8 @@ A long session reads its whole past again with every step, so a second task in i
 - `istack one-task`, on the `UserPromptSubmit` hook, tells Claude the same when the person writes again, once after each merge. It is written `istack one-task || true`, because an exit code of 2 there throws away what the person wrote.
 - The `session` rule refuses the next pull request of that session without a line `Same session: <why>`.
 
+A branch that was made on another machine and only merged here needs no such line, and neither do [several merged at once](#several-at-once).
+
 istack knows the session from `CLAUDE_CODE_SESSION_ID`, which Claude Code sets for the commands it runs. Where it is missing, the rule passes and says so. It doesn't see a second task before something is merged.
 
 ## Light changes
@@ -191,20 +194,42 @@ istack compares the files, so nobody can call their own change light. `harness/c
 
 `istack merge <n>` is how a pull request reaches `main`. Run it in the checkout of the pull request's branch. It:
 
-1. waits for any other `istack merge` of the same repository on this machine,
+1. waits for any other `istack merge` of the same repository, on this machine or another one,
 2. refuses a pull request that is closed, a draft, from a fork or based on another branch than `main`, and a checkout with uncommitted changes,
 3. brings the newest `main` into the branch,
 4. holds the pull request to its rules, before any slow check,
-5. runs every check, or uses the pass from the last 7 days when one covers exactly these files,
+5. runs every check, or uses the pass from the last 7 days when one covers exactly these files, from this machine or another one,
 6. pushes, waits for GitHub, and refuses when a check on GitHub failed or is still running,
 7. writes the proof into the pull request, under `## Local checks`,
-8. merges that commit and no other, with a merge commit, and names the [steps left to do by hand](#harnesschecks).
+8. merges that commit and no other, with a merge commit,
+9. asks GitHub whether the pull request is merged and `main` holds exactly the files that were checked, and names the [steps left to do by hand](#harnesschecks).
 
-If `main` moves before the last step, it starts over from step 3.
+If `main` moves before step 8, it starts over from step 3.
 
 Leave the checkout alone until it ends, and use another [worktree](https://git-scm.com/docs/git-worktree) for the next change. When files in it changed while the checks ran, it refuses, because what passed is not what would be merged.
 
 When it refuses, it prints `Not merged:` and what to do.
+
+It works in a Claude Code session in the cloud too. It asks GitHub through `gh api`, which those sessions may use, and not through `gh pr`, which they may not.
+
+### Several at once
+
+`istack merge 12 14 15` joins these pull requests in one branch, in this order, on top of the newest `main`. It checks them together once, however many there are, and merges the branch through a pull request of its own. GitHub then shows each of them as merged. Run it in any clean checkout; it comes back to the branch you were on.
+
+- Each pull request is held to its rules by itself, with its own text.
+- When two change the same lines, it stops on the joined branch and names the pull request. Settle it there, commit, and run the same command again.
+- When they fail together, nothing is merged. Leave out the one that breaks the others.
+- Code that only makes them work together belongs in one of the pull requests, where it is reviewed. A commit of your own on the joined branch is refused, unless it only touches `docs/`.
+
+### Several machines
+
+What every machine has to know is kept in a branch of its own on GitHub, `istack-ledger`: whose turn it is to merge, and which files passed. It holds no code and shares no history with `main`. Don't merge or delete it.
+
+- One machine merges at a time. It gives a sign of life every 2 minutes. One that was silent for 10 minutes, such as a laptop that slept, loses its turn, and finds that out before it merges.
+- A pass counts everywhere, named by the exact files it covers. One where a check skipped itself counts only on the machine it ran on. What passed on Linux counts on a Mac, so a fault that only a Mac shows is not found by a merge that uses such a pass.
+- An `istack prove` that passed counts everywhere too, for 30 days.
+- Whoever can push to the repository can write there. The branch stops accidents, not intent.
+- An `istack` up to v0.9.0 doesn't know the branch. Update every machine that merges.
 
 ## `istack prove`
 
@@ -219,6 +244,7 @@ It says `not proved`, and why, when no test ran, when the code broke before the 
 | Option | When |
 |---|---|
 | `--since <commit>` | The code that is fixed is new on this branch. It takes the files back to that commit, the one before the fix, and not to `main`. |
+| `--helper <path>` | The test uses a file outside `tests:` that is new on this branch. It stays in for both runs. A file that was there before the fix is refused. |
 | `--failure '<text>'` | The bug is a crash, so the test stops before its own check: name words of the error. Or the command is none that istack can read. |
 
 It reads the results of `go test`, `vitest`, `jest` and `pytest`, called by name. `vitest` and `jest` must stand alone in the command, without `|` or `&&`. For any other command, and for one of these that leaves no report, such as in a container, `--failure` is needed, and its text has to be in a test this branch changes. That is weaker: istack then knows what was printed, not which test ran.

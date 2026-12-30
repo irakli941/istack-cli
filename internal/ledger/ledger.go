@@ -1,0 +1,213 @@
+// Package ledger keeps what every machine that works on a repository has to know, in a branch of
+// its own on GitHub: whose turn it is to merge, and which files passed every check. The branch
+// shares no history with the code. It only ever grows by one commit at a time, so when two
+// machines write at once GitHub takes one and refuses the other, which then looks again. No lock
+// of GitHub's own is needed, and no right to force a push or delete a branch.
+package ledger
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/irakli941/istack-cli/internal/git"
+)
+
+// Branch is where the ledger lives on origin.
+const Branch = "istack-ledger"
+
+const (
+	ref = "refs/heads/" + Branch
+	// Each lost race means that another machine got its line in, so this many in a row is a fault.
+	maxRaces = 20
+	// A refusal without a race is a fault too, when it comes this many times.
+	maxRefusals = 5
+	day         = "20060102"
+	// How long a kept line stays. Each reader has a shorter limit of its own where it needs one.
+	keepDays = 30
+)
+
+// Page is the ledger as it was at one moment.
+type Page struct {
+	root, commit string
+	files        map[string]string // a file's name and its blob
+}
+
+// Open reads the ledger. It is empty when origin has none yet, or there is no origin.
+func Open(ctx context.Context, root string) (Page, error) {
+	page := Page{root: root, files: map[string]string{}}
+	if !hasOrigin(ctx, root) {
+		return page, nil
+	}
+	listed, err := git.Output(ctx, root, "ls-remote", "origin", ref)
+	if err != nil {
+		return page, err
+	}
+	page.commit, _, _ = strings.Cut(listed, "\t")
+	if page.commit == "" {
+		return page, nil
+	}
+	if _, err := git.Output(ctx, root, "cat-file", "-e", page.commit+"^{commit}"); err != nil {
+		// Without FETCH_HEAD, because a merge that is going on here reads it.
+		if _, err := git.Output(ctx, root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ref); err != nil {
+			return page, err
+		}
+	}
+	tree, err := git.Output(ctx, root, "ls-tree", "-z", page.commit)
+	if err != nil {
+		return page, err
+	}
+	for _, entry := range git.Paths(tree) {
+		about, name, _ := strings.Cut(entry, "\t")
+		if words := strings.Fields(about); len(words) == 3 && words[1] == "blob" {
+			page.files[name] = words[2]
+		}
+	}
+	return page, nil
+}
+
+func hasOrigin(ctx context.Context, root string) bool {
+	_, err := git.Output(ctx, root, "remote", "get-url", "origin")
+	return err == nil
+}
+
+// Read returns a file of the page, "" when there is none.
+func (p Page) Read(ctx context.Context, name string) (string, error) {
+	blob, found := p.files[name]
+	if !found {
+		return "", nil
+	}
+	return git.Output(ctx, p.root, "cat-file", "blob", blob)
+}
+
+// Find returns the newest line that was kept under this kind and key within the last days, "" when
+// there is none.
+func (p Page) Find(ctx context.Context, kind, key string, days int) (string, error) {
+	oldest := time.Now().UTC().AddDate(0, 0, -days).Format(day)
+	newest := ""
+	for name := range p.files {
+		k, date, of, ok := parts(name)
+		if ok && k == kind && of == key && date >= oldest && name > newest {
+			newest = name
+		}
+	}
+	if newest == "" {
+		return "", nil
+	}
+	return p.Read(ctx, newest)
+}
+
+// A kept line's file is named <kind>-<day>-<key>.
+func parts(name string) (kind, date, key string, ok bool) {
+	kind, rest, found := strings.Cut(name, "-")
+	date, key, more := strings.Cut(rest, "-")
+	return kind, date, key, found && more && len(date) == len(day)
+}
+
+// Keep writes a line that every machine can find for some days. Without an origin nobody else
+// could read it, so it does nothing.
+func Keep(ctx context.Context, root, kind, key, text string) error {
+	if !hasOrigin(ctx, root) {
+		return nil
+	}
+	now := time.Now().UTC()
+	oldest := now.AddDate(0, 0, -keepDays).Format(day)
+	return write(ctx, root, "Keep "+kind+" "+key, func(p Page) (map[string]string, error) {
+		change := map[string]string{kind + "-" + now.Format(day) + "-" + key: text}
+		for name := range p.files {
+			if _, date, _, ok := parts(name); ok && date < oldest {
+				change[name] = ""
+			}
+		}
+		return change, nil
+	})
+}
+
+// write adds one commit to the ledger. change says what each file holds from now on, "" for one
+// that goes. It is asked again with the newest page each time another machine was quicker.
+func write(ctx context.Context, root, why string, change func(Page) (map[string]string, error)) error {
+	page, err := Open(ctx, root)
+	if err != nil {
+		return err
+	}
+	refusals := 0
+	for range maxRaces {
+		wanted, err := change(page)
+		if err != nil {
+			return err
+		}
+		commit, err := page.with(ctx, wanted, why)
+		if err != nil {
+			return err
+		}
+		_, refused := git.Output(ctx, root, "push", "--quiet", "origin", commit+":"+ref)
+		if refused == nil {
+			return nil
+		}
+		before := page.commit
+		if page, err = Open(ctx, root); err != nil {
+			return errors.Join(refused, err)
+		}
+		switch page.commit {
+		case commit:
+			return nil // It got there, and only the answer was lost.
+		case before:
+			// The machine that was quicker may still be writing, or the connection dropped.
+			if refusals++; refusals == maxRefusals {
+				return fmt.Errorf("can't write to the branch %s on GitHub: %w", Branch, refused)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(refusals) * 300 * time.Millisecond):
+			}
+		}
+	}
+	return fmt.Errorf("the branch %s changed %d times in a row while this was being written to it", Branch, maxRaces)
+}
+
+func (p Page) with(ctx context.Context, wanted map[string]string, why string) (commit string, err error) {
+	files := maps.Clone(p.files)
+	for name, text := range wanted {
+		if text == "" {
+			delete(files, name)
+			continue
+		}
+		if files[name], err = git.Input(ctx, p.root, text, "hash-object", "-w", "--stdin"); err != nil {
+			return "", err
+		}
+	}
+	var list strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		fmt.Fprintf(&list, "100644 blob %s\t%s\n", files[name], name)
+	}
+	tree, err := git.Input(ctx, p.root, list.String(), "mktree")
+	if err != nil {
+		return "", err
+	}
+	args := []string{"commit-tree", tree, "-m", why}
+	if p.commit != "" {
+		args = append(args, "-p", p.commit)
+	}
+	return git.Output(ctx, p.root, args...)
+}
+
+// Here names this machine for a person, without its own name.
+func Here() string {
+	if os.Getenv("CLAUDE_CODE_REMOTE") == "true" {
+		return "a cloud machine"
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return "a Mac"
+	case "linux":
+		return "a Linux machine"
+	}
+	return "a machine"
+}

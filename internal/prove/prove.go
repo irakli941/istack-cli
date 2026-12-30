@@ -18,11 +18,15 @@ import (
 
 	"github.com/irakli941/istack-cli/internal/config"
 	"github.com/irakli941/istack-cli/internal/git"
+	"github.com/irakli941/istack-cli/internal/ledger"
 	"github.com/irakli941/istack-cli/internal/place"
 	"github.com/irakli941/istack-cli/internal/shell"
 )
 
-const proofs = "proofs"
+const (
+	proofs    = "proofs"
+	sharedFor = 30 // days that a proof from another machine counts
+)
 
 // proof is what a run that proved something leaves for the merge.
 type proof struct {
@@ -38,6 +42,7 @@ type Trial struct {
 	Base    string // the branch the pull request goes into
 	Since   string // the commit before the fix, when the code it fixes isn't on Base yet
 	Failure string // what the test prints when it finds the bug
+	Helper  string // a new file outside the tests that only the test uses
 }
 
 // fingerprint names what a range of commits does to files. It stays the same when the base
@@ -104,7 +109,12 @@ func Run(ctx context.Context, root string, cfg config.Config, t Trial, out io.Wr
 	if err != nil {
 		return false, err
 	}
-	fix := slices.DeleteFunc(slices.Clone(all), func(file string) bool { return slices.Contains(tests, file) })
+	if t.Helper != "" {
+		if err := t.helps(ctx, root, before, all); err != nil {
+			return false, err
+		}
+	}
+	fix := slices.DeleteFunc(slices.Clone(all), func(file string) bool { return slices.Contains(tests, file) || file == t.Helper })
 	if len(tests) == 0 || len(fix) == 0 {
 		return false, fmt.Errorf("this branch has %d changed tests and %d other changed files. A proof needs both, committed", len(tests), len(fix))
 	}
@@ -185,6 +195,9 @@ func Run(ctx context.Context, root string, cfg config.Config, t Trial, out io.Wr
 		proven = fix
 	}
 	proven = append(proven, tests...)
+	if t.Helper != "" {
+		proven = append(proven, t.Helper)
+	}
 	change, err := fingerprint(ctx, root, fork+"..HEAD", proven)
 	if err != nil {
 		return false, err
@@ -195,6 +208,9 @@ func Run(ctx context.Context, root string, cfg config.Config, t Trial, out io.Wr
 	}
 	if err := os.WriteFile(filepath.Join(folder, head), data, 0o600); err != nil {
 		return false, err
+	}
+	if err := ledger.Keep(ctx, root, proofs, head, string(data)); err != nil {
+		fmt.Fprintf(out, "could not tell other machines about this proof, so a merge there asks for it again: %v\n", err)
 	}
 	fmt.Fprintln(out, "proved: it passes with the fix, and without it "+saw)
 	return true, nil
@@ -222,6 +238,17 @@ func (t Trial) before(ctx context.Context, root, base, fork string) (string, err
 		return "", fmt.Errorf("--since %s is not a commit of this branch", t.Since)
 	}
 	return since, nil
+}
+
+// helps makes sure that the helper is new, so the code that had the bug can't have used it.
+func (t Trial) helps(ctx context.Context, root, before string, changed []string) error {
+	if !slices.Contains(changed, t.Helper) {
+		return fmt.Errorf("--helper %s is not a file this branch changes. Write its path from the root of the project", t.Helper)
+	}
+	if _, err := git.Output(ctx, root, "cat-file", "-e", before+":"+t.Helper); err == nil {
+		return fmt.Errorf("--helper %s was there before the fix, so it may be part of it. Only a new file can be left in", t.Helper)
+	}
+	return nil
 }
 
 // nameable makes sure that the reason of a failure can be known: from the runner's report, or from
@@ -383,7 +410,7 @@ const neverRan = "without the fix the test never ran, because the code broke fir
 
 const untold = "istack can't tell that from code that went away with the fix, also when --failure names it. " + takeLess + `. If the missing thing is the bug itself, write "No failing test: <why>" in the PR body`
 
-const takeLess = "When the code it fixes is new on this branch, take out only the fix: istack prove --since <the commit before the fix> <command>"
+const takeLess = "When the code it fixes is new on this branch, take out only the fix: istack prove --since <the commit before the fix> <command>. When the test uses a helper file that is new on this branch, leave that in: istack prove --helper <its path> <command>"
 
 // short is the first line of a failure that says something, cut to a readable length.
 func short(why string) string {
@@ -429,10 +456,22 @@ func Find(ctx context.Context, root, base string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	page, err := ledger.Open(ctx, root)
+	if err != nil {
+		return "", err
+	}
 	for commit := range strings.FieldsSeq(commits) {
 		data, err := os.ReadFile(filepath.Join(folder, commit))
 		if err != nil {
-			continue
+			// Another machine may have proved it.
+			shared, err := page.Find(ctx, proofs, commit, sharedFor)
+			if err != nil {
+				return "", err
+			}
+			if shared == "" {
+				continue
+			}
+			data = []byte(shared)
 		}
 		var p proof
 		if err := json.Unmarshal(data, &p); err != nil {

@@ -112,6 +112,41 @@ func TestProveReadsGo(t *testing.T) {
 			expect(t, code, out, cli.Error, want)
 		}
 	})
+	t.Run("a helper is no test", func(t *testing.T) {
+		p := goFix(t, own)
+		p.git("checkout", "--quiet", "origin/main", "--", "cart_test.go")
+		p.write("helper.go", "package cart\n")
+		p.push("no test")
+		code, out := p.istack("prove", "--helper", "helper.go", "go test .")
+		expect(t, code, out, cli.Error, "this branch has 0 changed tests")
+	})
+	t.Run("a proof made on another machine counts", func(t *testing.T) {
+		p := goFix(t, own)
+		code, out := p.elsewhere().istack("prove", "go test .")
+		expect(t, code, out, cli.OK, "proved: ")
+		code, out = p.istack("check", "--pr", "7")
+		expect(t, code, out, cli.OK, "- pass fix: without the fix, `go test .` fails")
+	})
+	t.Run("the test uses a helper that is new on the branch", func(t *testing.T) {
+		p := goFix(t, `func TestTotal(t *testing.T) { if Total() != want() { t.Fatal("wrong total") } }`)
+		p.write("helper.go", "package cart\n\nfunc want() int { return 2 }\n")
+		p.push("a helper")
+		code, out := p.istack("prove", "go test .")
+		expect(t, code, out, cli.Failed, "the code broke first", "--helper <its path>")
+		code, out = p.istack("prove", "--helper", "helper.go", "go test .")
+		expect(t, code, out, cli.OK, `"TestTotal" fails on: `)
+		code, out = p.istack("check", "--pr", "7")
+		expect(t, code, out, cli.OK, "- pass fix")
+		// The proof goes when the helper changes.
+		p.write("helper.go", "package cart\n\nfunc want() int { return 1 + 1 }\n")
+		p.push("another helper")
+		code, out = p.istack("check", "--pr", "7")
+		expect(t, code, out, cli.Failed, "- FAIL fix")
+		for helper, want := range map[string]string{"cart.go": "was there before the fix", "none.go": "is not a file this branch changes"} {
+			code, out = p.istack("prove", "--helper", helper, "go test .")
+			expect(t, code, out, cli.Error, want)
+		}
+	})
 }
 
 func TestProveOtherCommands(t *testing.T) {
