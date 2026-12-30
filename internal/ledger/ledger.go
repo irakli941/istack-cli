@@ -103,6 +103,23 @@ func (p Page) Find(ctx context.Context, kind, key string, days int) (string, err
 	return p.Read(ctx, newest)
 }
 
+// All returns every line that was kept under this kind within the last days.
+func (p Page) All(ctx context.Context, kind string, days int) ([]string, error) {
+	oldest := time.Now().UTC().AddDate(0, 0, -days).Format(day)
+	var lines []string
+	for name := range p.files {
+		if k, date, _, ok := parts(name); !ok || k != kind || date < oldest {
+			continue
+		}
+		line, err := p.Read(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		lines = append(lines, line)
+	}
+	return lines, nil
+}
+
 // A kept line's file is named <kind>-<day>-<key>.
 func parts(name string) (kind, date, key string, ok bool) {
 	kind, rest, found := strings.Cut(name, "-")

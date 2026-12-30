@@ -226,7 +226,9 @@ Every test runs when:
 - the program changed by more than 50 lines or in more than 5 files since the full run, all repairs and what came in from `main` counted together. Tests, `light:` files and pages in `docs/` don't count.
 - a `guards:` file changed, or one that isn't TypeScript or JavaScript, such as a database migration or a stylesheet, unless it is a test, a `light:` file or a page.
 - more than 10 test files failed, one that failed is gone, or something failed outside the tests.
-- the full run is older than 7 days, was made on another machine, or is in `main` already. So each pull request, or each group merged at once, has a full run of its own.
+- the full run is older than 7 days, or is in `main` already. So each pull request, or each group merged at once, has a full run of its own.
+
+The full run counts on every machine, also on a new one in the cloud, once the branch it ran on is pushed.
 
 `istack check` always runs every test. The shorter way needs the test command to be `vitest run`, with or without `npx`, `pnpm exec` or the like in front, and no options. Any other command runs in full each time.
 
@@ -243,7 +245,7 @@ What can slip through: vitest can't see which tests open a screen in a browser. 
 
 ### Several machines
 
-What every machine has to know is kept in a branch of its own on GitHub, `istack-ledger`: whose turn it is to merge, and which files passed. It holds no code and shares no history with `main`. Don't merge or delete it.
+What every machine has to know is kept in a branch of its own on GitHub, `istack-ledger`: whose turn it is to merge, which files passed, and which tests failed in a full run. It holds no code and shares no history with `main`. Don't merge or delete it.
 
 - One machine merges at a time. It gives a sign of life every 2 minutes. One that was silent for 10 minutes, such as a laptop that slept, loses its turn, and finds that out before it merges.
 - The branch's commits tell how each merge ended: `Done`, or `Not merged` and why. `Ended` means that a fault came after GitHub was asked to merge, so look at the pull request. An `istack` up to v0.9.1 wrote `Done` every time.

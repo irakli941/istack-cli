@@ -19,6 +19,7 @@ import (
 
 	"github.com/irakli941/istack-cli/internal/config"
 	"github.com/irakli941/istack-cli/internal/git"
+	"github.com/irakli941/istack-cli/internal/ledger"
 	"github.com/irakli941/istack-cli/internal/pull"
 	"github.com/irakli941/istack-cli/internal/shell"
 )
@@ -28,7 +29,7 @@ import (
 // branch counts, with the tests that failed and the ones the repair touches run again.
 
 const (
-	fullRuns = "full-runs"
+	fullRuns = "fullruns" // The ledger allows no dash in it.
 	// More failed test files than this, and the fault is not in a few tests.
 	mostFailed = 10
 	// The limit for changes to the program since the full run, all of them together.
@@ -46,6 +47,7 @@ var followed = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".
 // fullRun is a run of every test, and which test files don't count as passed since.
 type fullRun struct {
 	Commit string
+	Where  string // the kind of machine
 	When   time.Time
 	Files  int      // how many test files ran
 	Failed []string // the ones that failed in it
@@ -92,7 +94,7 @@ func (r *run) tests(ctx context.Context, c config.Check, log string, env []strin
 		if result, err = shell.Quiet(ctx, r.Root, c.Command+report, log, env); err != nil {
 			return result, "", err
 		}
-		return result, "", keepFull(ctx, r.Root, readFull(r.Root, head, file, log, result))
+		return result, "", r.keepFull(ctx, readFull(r.Root, head, file, log, result))
 	}
 
 	note = some.note()
@@ -114,7 +116,7 @@ func (r *run) tests(ctx context.Context, c config.Check, log string, env []strin
 		if problem != "" || len(failed) == 0 {
 			some.from.Useless = "the last run of some tests broke off"
 		}
-		return result, note, keepFull(ctx, r.Root, some.from)
+		return result, note, r.keepFull(ctx, some.from)
 	}
 	left := slices.DeleteFunc(slices.Clone(some.owed), func(name string) bool { return slices.Contains(ran, name) })
 	if problem == "" && len(left) > 0 {
@@ -122,7 +124,7 @@ func (r *run) tests(ctx context.Context, c config.Check, log string, env []strin
 	}
 	if problem != "" {
 		some.from.Useless = "running only some tests did not work: " + problem
-		if err := keepFull(ctx, r.Root, some.from); err != nil {
+		if err := r.keepFull(ctx, some.from); err != nil {
 			return result, "", err
 		}
 		fmt.Fprintln(r.Stdout, some.from.Useless)
@@ -263,7 +265,7 @@ func (p plan) note() string {
 	if n := len(p.from.Failed); n > 0 {
 		failed = fmt.Sprintf("%s failed: %s", files(n, "test file"), strings.Join(p.from.Failed, ", "))
 	}
-	said := fmt.Sprintf("Run fully on %s, %s: %s, and %s", p.from.Commit[:min(9, len(p.from.Commit))], p.from.When.Format("2006-01-02 15:04 UTC"), files(p.from.Files, "test file"), failed)
+	said := fmt.Sprintf("Run fully on %s, on %s, %s: %s, and %s", p.from.Commit[:min(9, len(p.from.Commit))], p.from.Where, p.from.When.Format("2006-01-02 15:04 UTC"), files(p.from.Files, "test file"), failed)
 	said += ". Only run again: "
 	var again []string
 	if len(p.owed) > 0 {
@@ -289,28 +291,26 @@ func files(n int, what string) string {
 // newestFull returns the newest full run on a commit that only this branch has, nil when there is
 // none. An older one never stands in for it: the newest may have found what the older one didn't.
 func (r *run) newestFull(ctx context.Context) (*fullRun, error) {
-	folder, err := git.Keep(ctx, r.Root, fullRuns)
-	if err != nil {
-		return nil, err
-	}
-	kept, err := os.ReadDir(folder)
+	kept, err := r.keptFull(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var newest *fullRun
-	for _, entry := range kept {
-		data, err := os.ReadFile(filepath.Join(folder, entry.Name()))
-		if err != nil {
-			return nil, err
-		}
+	for _, text := range kept {
 		var f fullRun
-		if err := json.Unmarshal(data, &f); err != nil {
-			return nil, fmt.Errorf("%s: %w", entry.Name(), err)
+		if err := json.Unmarshal([]byte(text), &f); err != nil {
+			return nil, fmt.Errorf("a full run that was kept can't be read: %w", err)
 		}
-		if time.Since(f.When) > passLasts || newest != nil && !f.When.After(newest.When) {
+		switch {
+		case time.Since(f.When) > passLasts || newest != nil && f.When.Before(newest.When):
+			continue
+		case newest != nil && f.When.Equal(newest.When) && f.Commit == newest.Commit:
+			// The same run as two machines know it. Each may have seen tests fail since.
+			newest.Owed = slices.Compact(slices.Sorted(slices.Values(slices.Concat(newest.Owed, f.Owed))))
+			newest.Useless = cmp.Or(newest.Useless, f.Useless)
 			continue
 		}
-		// A commit that git has thrown away since is no part of this branch either.
+		// A commit that git doesn't have here is no part of this branch either.
 		if mine, err := git.Contains(ctx, r.Root, "HEAD", f.Commit); err != nil || !mine {
 			continue
 		}
@@ -322,8 +322,38 @@ func (r *run) newestFull(ctx context.Context) (*fullRun, error) {
 	return newest, nil
 }
 
-func keepFull(ctx context.Context, root string, f fullRun) error {
-	folder, err := git.Keep(ctx, root, fullRuns)
+// keptFull returns the full runs that this machine kept and the ones that others shared.
+func (r *run) keptFull(ctx context.Context) ([]string, error) {
+	folder, err := git.Keep(ctx, r.Root, fullRuns)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return nil, err
+	}
+	page, err := ledger.Open(ctx, r.Root)
+	if err != nil {
+		return nil, err
+	}
+	kept, err := page.All(ctx, fullRuns, int(passLasts/(24*time.Hour)))
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(folder, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		kept = append(kept, string(data))
+	}
+	return kept, nil
+}
+
+// keepFull remembers a full run here and tells the other machines, because a repair is often
+// merged from another one: a cloud session can get a new machine at any time.
+func (r *run) keepFull(ctx context.Context, f fullRun) error {
+	folder, err := git.Keep(ctx, r.Root, fullRuns)
 	if err != nil {
 		return err
 	}
@@ -332,12 +362,18 @@ func keepFull(ctx context.Context, root string, f fullRun) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(folder, f.Commit), data, 0o600)
+	if err := os.WriteFile(filepath.Join(folder, f.Commit), data, 0o600); err != nil {
+		return err
+	}
+	if err := ledger.Keep(ctx, r.Root, fullRuns, f.Commit, string(data)); err != nil {
+		fmt.Fprintf(r.Stderr, "could not tell other machines about this run, so after a repair a merge there runs every test: %v\n", err)
+	}
+	return nil
 }
 
 // readFull is what a run of every test leaves for the next merge.
 func readFull(root, commit, file, log string, result shell.Result) fullRun {
-	f := fullRun{Commit: commit, When: time.Now().UTC()}
+	f := fullRun{Commit: commit, Where: ledger.Here(), When: time.Now().UTC()}
 	ran, failed, problem := readReport(root, file)
 	f.Files, f.Failed, f.Owed, f.Useless = len(ran), failed, failed, problem
 	printed, err := os.ReadFile(log)
