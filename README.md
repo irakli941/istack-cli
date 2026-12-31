@@ -252,7 +252,7 @@ A merge then runs, on top of the newest `main`:
 - the tests the pull request changes, the ones that name a changed file, and the ones called like it: `cash.test.ts` for `pages/cash.tsx`,
 - the tests that failed in the last full run on `main`. They have to pass, so while `main` is broken only its repair gets in.
 
-The linter and every other check run in full, as always.
+The linter and every other check run in full, as always. `istack check --pr <n>` runs the same tests as the merge when the branch has the newest `main`, so one machine can check while another merges: the merge finds the pass and doesn't repeat it, unless `main` moved.
 
 The full run is `istack check` in a checkout of the newest `main`. Run it several times a day, on any machine: the result counts everywhere. When something has been in `main` for more than the hours after `trunk:` and no full run has covered it, the next merge runs every test itself. So a forgotten full run makes a merge slow, and never lets anything through.
 

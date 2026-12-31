@@ -99,6 +99,22 @@ func (r *run) pullRequest(ctx context.Context) error {
 	for _, v := range verdicts {
 		r.verdict(v)
 	}
+	// A pull request onto another branch brings that branch's changes too, and this wouldn't see them.
+	if r.cfg.Trunk == 0 || request.Base != "main" {
+		return nil
+	}
+	// With a "trunk:" line the merge runs only some tests, and so does the check before it.
+	base, err := git.Fetch(ctx, r.Root, request.Base)
+	if err != nil {
+		return err
+	}
+	if in, err := git.Contains(ctx, r.Root, "HEAD", base); err != nil {
+		return err
+	} else if !in {
+		fmt.Fprintln(r.Stdout, "Every test runs: this branch doesn't have the newest main. Bring it in first, or the merge can't use this pass")
+		return nil
+	}
+	r.Base = base
 	return nil
 }
 
