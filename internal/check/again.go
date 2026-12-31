@@ -81,13 +81,25 @@ func (r *run) tests(ctx context.Context, c config.Check, log string, env []strin
 	if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return result, "", err
 	}
-	if r.cfg.Trunk > 0 && r.Base != "" {
-		return r.trunk(ctx, c, vitest[1], head, file, log, env)
-	}
-
 	some, why, err := r.plan(ctx)
 	if err != nil {
 		return result, "", err
+	}
+	if r.cfg.Trunk > 0 && r.Base != "" {
+		// After a full run of its own a branch owes only what its repair touches, and what main owes.
+		if some != nil {
+			owed, useless, err := r.owedByMain(ctx)
+			if err != nil {
+				return result, "", err
+			}
+			some.owed = slices.Compact(slices.Sorted(slices.Values(slices.Concat(some.owed, owed))))
+			if useless != "" {
+				some = nil
+			}
+		}
+		if some == nil {
+			return r.trunk(ctx, c, vitest[1], head, file, log, env)
+		}
 	}
 	if some == nil {
 		if why != "" {

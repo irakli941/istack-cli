@@ -95,18 +95,10 @@ func (r *run) choose(ctx context.Context) (pick *chosen, why string, err error) 
 	if fresh == nil {
 		return nil, fmt.Sprintf("something in main has waited more than %d hours for a full run", r.cfg.Trunk), nil
 	}
-	last, err := r.newestOnly(ctx, runs)
-	if err != nil {
-		return nil, "", err
+	owed, useless, err := r.owed(ctx, runs)
+	if err != nil || useless != "" {
+		return nil, useless, err
 	}
-	var owed []string
-	for _, f := range last {
-		if f.Useless != "" {
-			return nil, f.Useless, nil
-		}
-		owed = append(owed, f.Owed...)
-	}
-	owed = slices.Compact(slices.Sorted(slices.Values(owed)))
 
 	list := func(command []string, paths []string) ([]string, error) {
 		if len(paths) == 0 {
@@ -162,6 +154,30 @@ func (r *run) choose(ctx context.Context) (pick *chosen, why string, err error) 
 		note += ", and what failed in the last full run, which has to pass before anything is merged: " + strings.Join(owed, ", ")
 	}
 	return &chosen{all, note}, "", nil
+}
+
+// owedByMain returns what the full runs that this branch holds leave open. useless says why nothing
+// can be built on one of them, and is "" when something can.
+func (r *run) owedByMain(ctx context.Context) (owed []string, useless string, err error) {
+	runs, err := r.fullRunsIn(ctx, "HEAD")
+	if err != nil {
+		return nil, "", err
+	}
+	return r.owed(ctx, runs)
+}
+
+func (r *run) owed(ctx context.Context, runs []fullRun) (owed []string, useless string, err error) {
+	last, err := r.newestOnly(ctx, runs)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, f := range last {
+		if f.Useless != "" {
+			return nil, f.Useless, nil
+		}
+		owed = append(owed, f.Owed...)
+	}
+	return slices.Compact(slices.Sorted(slices.Values(owed))), "", nil
 }
 
 // stem is what a file and its test share: cash for pages/cash.tsx and cash.test.ts.
