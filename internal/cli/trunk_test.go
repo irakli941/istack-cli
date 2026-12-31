@@ -70,6 +70,15 @@ func TestTrunk(t *testing.T) {
 		expect(t, code, out, cli.OK, "Merged PR 8")
 		p.ran("related: clock pay")
 	})
+	t.Run("a file that holds a rule needs a reason and no full run", func(t *testing.T) {
+		p := newTrunk(t)
+		p.onMain()
+		p.write("lint.config", "stricter\n")
+		p.push("a rule")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "pass guards: explained in the PR body", "Merged PR 7")
+		p.ran("related: cart clock pay")
+	})
 	t.Run("a test that names a changed page runs", func(t *testing.T) {
 		p := newTrunk(t)
 		p.onMain()
@@ -140,11 +149,6 @@ func TestTrunk(t *testing.T) {
 			p.write("packages.json", "{}\n")
 			p.push("a package")
 		}, "packages.json changed, and it can change what any test does"},
-		"a file changed that holds a rule": {func(p *repairing) {
-			p.onMain()
-			p.write("lint.config", "loose\n")
-			p.push("a rule")
-		}, "lint.config changed, and it can change what any test does"},
 		"something in main waited too long": {func(p *repairing) {
 			p.onMain()
 			t.Setenv("GIT_COMMITTER_DATE", time.Now().Add(-13*time.Hour).Format(time.RFC3339))

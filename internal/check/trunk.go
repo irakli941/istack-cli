@@ -12,7 +12,6 @@ import (
 
 	"github.com/irakli941/istack-cli/internal/config"
 	"github.com/irakli941/istack-cli/internal/git"
-	"github.com/irakli941/istack-cli/internal/pull"
 	"github.com/irakli941/istack-cli/internal/shell"
 )
 
@@ -104,7 +103,8 @@ func (r *run) choose(ctx context.Context) (pick *chosen, why string, err error) 
 		return git.Paths(out), err
 	}
 	diff := []string{"diff", "--name-only", "--no-renames", r.Base, "HEAD"}
-	needsAll, err := list(diff, slices.Concat(pull.GuardFiles, r.cfg.Guards, r.cfg.Full))
+	// A guard is not among them: the checks it holds rules for run in full in every merge.
+	needsAll, err := list(diff, r.cfg.Full)
 	if err != nil {
 		return nil, "", err
 	}
