@@ -25,6 +25,22 @@ type chosen struct {
 	note  string
 }
 
+// someTests is in the summary of every run that left tests out.
+const someTests = "This merge runs "
+
+// StillCounts reports whether a pass on the same files is enough for a merge now. One that left
+// tests out was chosen by main's full runs of that moment, and a later one can ask for more.
+func StillCounts(ctx context.Context, cfg config.Config, o Options, summary string) (bool, error) {
+	if !strings.Contains(summary, someTests) {
+		return true, nil
+	}
+	if cfg.Trunk == 0 {
+		return false, nil
+	}
+	pick, _, err := (&run{Options: o, cfg: cfg}).choose(ctx)
+	return pick != nil && strings.Contains(summary, pick.note), err
+}
+
 // trunk runs the tests for a merge of a project with a "trunk:" line.
 func (r *run) trunk(ctx context.Context, c config.Check, vitest, head, file, log string, env []string) (shell.Result, string, error) {
 	pick, why, err := r.choose(ctx)
@@ -140,7 +156,7 @@ func (r *run) choose(ctx context.Context) (pick *chosen, why string, err error) 
 	if len(all) == 0 {
 		return nil, "no test is known to belong to this change", nil
 	}
-	note := fmt.Sprintf("Main's last full run was on %s, on %s, %s. This merge runs %s: the %d that always run and the %d that belong to this change",
+	note := fmt.Sprintf("Main's last full run was on %s, on %s, %s. "+someTests+"%s: the %d that always run and the %d that belong to this change",
 		fresh.Commit[:min(9, len(fresh.Commit))], fresh.Where, fresh.When.Format("2006-01-02 15:04 UTC"), files(len(all), "test file"), len(always), len(own))
 	if len(owed) > 0 {
 		note += ", and what failed in the last full run, which has to pass before anything is merged: " + strings.Join(owed, ", ")

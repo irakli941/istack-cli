@@ -370,7 +370,13 @@ func checked(ctx context.Context, cfg config.Config, o check.Options) (summary s
 	if summary, err = check.Passed(ctx, o.Root); err != nil {
 		return "", err
 	}
+	counts := false
 	if summary != "" {
+		if counts, err = check.StillCounts(ctx, cfg, o, summary); err != nil {
+			return "", err
+		}
+	}
+	if counts {
 		fmt.Fprintf(o.Stdout, "Every check already passed on exactly these files\n%s\n", summary)
 		return summary, nil
 	}
