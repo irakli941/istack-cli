@@ -226,7 +226,7 @@ Every test runs when:
 
 - the program changed by more than 50 lines or in more than 5 files since the full run, all repairs and what came in from `main` counted together. Tests, `light:` files and pages in `docs/` don't count.
 - a `guards:` file changed, or one that isn't TypeScript or JavaScript, such as a database migration or a stylesheet, unless it is a test, a `light:` file or a page.
-- more than 10 test files failed, one that failed is gone, or something failed outside the tests.
+- more than 10 test files failed, one that failed is gone, or something failed outside the tests and Vitest doesn't name the test file it came from. A file it does name counts as failed, and has to run clean again.
 - the full run is older than 7 days, or is in `main` already. So each pull request, or each group merged at once, has a full run of its own.
 
 The full run counts on every machine, also on a new one in the cloud, once the branch it ran on is pushed.
@@ -258,7 +258,7 @@ The linter and every other check run in full, as always. `istack check --pr <n>`
 
 The full run is `istack check` in a checkout of the newest `main`. Run it several times a day, on any machine: the result counts everywhere. When something has been in `main` for more than the hours after `trunk:` and no full run has covered it, the next merge runs every test itself. So a forgotten full run makes a merge slow, and never lets anything through.
 
-Every test also runs when the pull request changes a `full:` file, such as the list of packages, when a test that failed in the last full run is gone, or when that run failed outside its tests. A changed `guards:` file needs its reason and no full run, because the checks it is about run in full in every merge. The test command has to be the one that [a small repair](#after-a-small-repair) needs too.
+Every test also runs when the pull request changes a `full:` file, such as the list of packages, when a test that failed in the last full run is gone, or when that run failed outside its tests and no test file is named for it. A changed `guards:` file needs its reason and no full run, because the checks it is about run in full in every merge. The test command has to be the one that [a small repair](#after-a-small-repair) needs too.
 
 What can slip through: a pull request can break a test that it doesn't run. It is then in `main` until the next full run finds it. So give people only a version of `main` that passed a full run.
 

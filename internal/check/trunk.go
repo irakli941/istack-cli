@@ -25,20 +25,59 @@ type chosen struct {
 	note  string
 }
 
-// someTests is in the summary of every run that left tests out.
-const someTests = "This merge runs "
+// Every run that left tests out has one of these in its summary.
+const (
+	someTests = "This merge runs "
+	onlyAgain = "Only run again: "
+)
 
 // StillCounts reports whether a pass on the same files is enough for a merge now. One that left
 // tests out was chosen by main's full runs of that moment, and a later one can ask for more.
 func StillCounts(ctx context.Context, cfg config.Config, o Options, summary string) (bool, error) {
-	if !strings.Contains(summary, someTests) {
+	if cfg.Trunk == 0 {
+		return !strings.Contains(summary, someTests), nil
+	}
+	if !strings.Contains(summary, someTests) && !strings.Contains(summary, onlyAgain) {
 		return true, nil
 	}
-	if cfg.Trunk == 0 {
-		return false, nil
+	r := &run{Options: o, cfg: cfg}
+	some, _, err := r.repair(ctx)
+	if err != nil {
+		return false, err
 	}
-	pick, _, err := (&run{Options: o, cfg: cfg}).choose(ctx)
+	if some != nil && strings.Contains(summary, some.note()) {
+		return true, nil
+	}
+	pick, _, err := r.choose(ctx)
 	return pick != nil && strings.Contains(summary, pick.note), err
+}
+
+// repair is plan, and with a "trunk:" line also what main asks for: a full run of its own spares a
+// branch the tests that always run, but not what is owed in main.
+func (r *run) repair(ctx context.Context) (some *plan, why string, err error) {
+	some, why, err = r.plan(ctx)
+	if some == nil || err != nil || r.cfg.Trunk == 0 {
+		return some, why, err
+	}
+	runs, err := r.fullRunsIn(ctx, "HEAD")
+	if err != nil {
+		return nil, "", err
+	}
+	fresh, err := r.fresh(ctx, runs)
+	if fresh == nil || err != nil {
+		return nil, "", err
+	}
+	owed, useless, err := r.owed(ctx, runs)
+	if useless != "" || err != nil {
+		return nil, "", err
+	}
+	needsAll, err := r.list(ctx, []string{"diff", "--name-only", "--no-renames", some.from.Commit, "HEAD"}, r.cfg.Full)
+	if len(needsAll) > 0 || err != nil {
+		return nil, "", err
+	}
+	some.main = slices.DeleteFunc(owed, func(name string) bool { return slices.Contains(some.owed, name) })
+	some.owed = slices.Concat(some.owed, some.main)
+	return some, "", nil
 }
 
 // trunk runs the tests for a merge of a project with a "trunk:" line.
@@ -82,15 +121,9 @@ func (r *run) choose(ctx context.Context) (pick *chosen, why string, err error) 
 	if len(runs) == 0 {
 		return nil, "main has no full run from the last 7 days", nil
 	}
-	var fresh *fullRun
-	for i := range runs {
-		late, err := r.late(ctx, runs[i])
-		if err != nil {
-			return nil, "", err
-		}
-		if !late && (fresh == nil || runs[i].When.After(fresh.When)) {
-			fresh = &runs[i]
-		}
+	fresh, err := r.fresh(ctx, runs)
+	if err != nil {
+		return nil, "", err
 	}
 	if fresh == nil {
 		return nil, fmt.Sprintf("something in main has waited more than %d hours for a full run", r.cfg.Trunk), nil
@@ -100,31 +133,24 @@ func (r *run) choose(ctx context.Context) (pick *chosen, why string, err error) 
 		return nil, useless, err
 	}
 
-	list := func(command []string, paths []string) ([]string, error) {
-		if len(paths) == 0 {
-			return nil, nil // git would take no path as every path.
-		}
-		out, err := git.Output(ctx, r.Root, slices.Concat(command, []string{"-z", "--"}, paths)...)
-		return git.Paths(out), err
-	}
 	diff := []string{"diff", "--name-only", "--no-renames", r.Base, "HEAD"}
 	// A guard is not among them: the checks it holds rules for run in full in every merge.
-	needsAll, err := list(diff, r.cfg.Full)
+	needsAll, err := r.list(ctx, diff, r.cfg.Full)
 	if err != nil {
 		return nil, "", err
 	}
 	if len(needsAll) > 0 {
 		return nil, needsAll[0] + " changed, and it can change what any test does", nil
 	}
-	changed, err := list(diff, []string{"."})
+	changed, err := r.list(ctx, diff, []string{"."})
 	if err != nil {
 		return nil, "", err
 	}
-	tests, err := list([]string{"ls-files"}, r.cfg.Tests)
+	tests, err := r.list(ctx, []string{"ls-files"}, r.cfg.Tests)
 	if err != nil {
 		return nil, "", err
 	}
-	always, err := list([]string{"ls-files"}, r.cfg.Always)
+	always, err := r.list(ctx, []string{"ls-files"}, r.cfg.Always)
 	if err != nil {
 		return nil, "", err
 	}
@@ -156,16 +182,32 @@ func (r *run) choose(ctx context.Context) (pick *chosen, why string, err error) 
 	return &chosen{all, note}, "", nil
 }
 
-// owedByMain returns what the full runs that this branch holds leave open. useless says why nothing
-// can be built on one of them, and is "" when something can.
-func (r *run) owedByMain(ctx context.Context) (owed []string, useless string, err error) {
-	runs, err := r.fullRunsIn(ctx, "HEAD")
-	if err != nil {
-		return nil, "", err
+// list runs a git command that prints paths, only for these paths.
+func (r *run) list(ctx context.Context, command, paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil // git would take no path as every path.
 	}
-	return r.owed(ctx, runs)
+	out, err := git.Output(ctx, r.Root, slices.Concat(command, []string{"-z", "--"}, paths)...)
+	return git.Paths(out), err
 }
 
+// fresh returns the newest full run that main hasn't left behind for too long, nil without one.
+func (r *run) fresh(ctx context.Context, runs []fullRun) (*fullRun, error) {
+	var fresh *fullRun
+	for i := range runs {
+		late, err := r.late(ctx, runs[i])
+		if err != nil {
+			return nil, err
+		}
+		if !late && (fresh == nil || runs[i].When.After(fresh.When)) {
+			fresh = &runs[i]
+		}
+	}
+	return fresh, nil
+}
+
+// owed returns the test files that these full runs leave open. useless says why nothing can be
+// built on one of them, and is "" when something can.
 func (r *run) owed(ctx context.Context, runs []fullRun) (owed []string, useless string, err error) {
 	last, err := r.newestOnly(ctx, runs)
 	if err != nil {

@@ -13,7 +13,8 @@ import (
 )
 
 // fakeVitest runs every tests/*.test.ts, or with "related" the ones that are named or that import a
-// named file. A test that says FAIL fails, and one that says STRAY fails outside any test. It notes
+// named file. A test that says FAIL fails, one that says STRAY fails outside any test, and one that says LEAK does too but is named, in
+// the words of Vitest 5. It notes
 // what ran in FAKE_VITEST_LOG, a line for each run.
 func fakeVitest(args []string) int {
 	report, related := "", []string{}
@@ -28,7 +29,8 @@ func fakeVitest(args []string) int {
 		Name   string `json:"name"`
 		Status string `json:"status"`
 	}
-	results, ran, code := []result{}, []string{}, 0
+	results, ran, leaks, code := []result{}, []string{}, []string{}, 0
+	strays := 0
 	root, _ := os.Getwd()
 	tests, _ := filepath.Glob("tests/*.test.ts")
 	for _, test := range tests {
@@ -41,14 +43,25 @@ func fakeVitest(args []string) int {
 		}
 		ran = append(ran, strings.TrimSuffix(filepath.Base(test), ".test.ts"))
 		status := "passed"
-		if strings.Contains(string(text), "FAIL") {
+		if strings.Contains(string(text), "FAIL") || ran[len(ran)-1] == os.Getenv("FAKE_VITEST_FAILS") {
 			status, code = "failed", 1
+		}
+		if strings.Contains(string(text), "LEAK") {
+			leaks = append(leaks, test)
 		}
 		if strings.Contains(string(text), "STRAY") {
 			code = 1
+			strays++
 			fmt.Println("Unhandled Errors\nUnhandled Error: stray")
 		}
 		results = append(results, result{filepath.Join(root, test), status})
+	}
+	if len(leaks) > 0 {
+		code = 1
+		fmt.Printf("\x1b[31m⎯⎯ Unhandled Errors ⎯⎯\x1b[39m\n\nVitest caught %d unhandled errors during the test run.\n", len(leaks)+strays)
+		for _, test := range leaks {
+			fmt.Printf("⎯⎯ Unhandled Rejection ⎯⎯\nError: closed\n\x1b[31mThis error originated in \"\x1b[1m%s\x1b[22m\" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.\x1b[39m\n", test)
+		}
 	}
 	if report != "" && os.Getenv("FAKE_VITEST_SILENT") != args[0] {
 		data, _ := json.Marshal(map[string]any{"testResults": results})
@@ -296,6 +309,36 @@ func TestMergeAfterARepair(t *testing.T) {
 		code, out = p.istack("merge", "7")
 		expect(t, code, out, cli.OK, "Merged PR 7")
 		p.ran("related: cart clock")
+	})
+	t.Run("a file that an error outside the tests came from counts as failed", func(t *testing.T) {
+		p := newRepairing(t)
+		p.write("tests/clock.test.ts", "fine\n")
+		p.write("tests/words.test.ts", "LEAK\n")
+		p.push("a stray error")
+		p.failsOnce()
+		p.write("src/cart.ts", "cart, unrelated\n")
+		p.push("not the repair")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.Failed, "1 test file failed: tests/words.test.ts. An error outside the tests came from tests/words.test.ts", "Not merged: a check failed")
+		p.ran("related: cart words")
+		p.write("tests/words.test.ts", "fine\n")
+		p.push("the repair")
+		code, out = p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Merged PR 7")
+		p.ran("related: cart words")
+	})
+	t.Run("one stray error without a file is enough to run every test", func(t *testing.T) {
+		p := newRepairing(t)
+		p.write("tests/clock.test.ts", "LEAK\n")
+		p.write("tests/words.test.ts", "STRAY\n")
+		p.push("two stray errors")
+		p.failsOnce()
+		p.write("tests/clock.test.ts", "fine\n")
+		p.write("tests/words.test.ts", "fine\n")
+		p.push("repair")
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Every test runs: the last full run also failed outside its tests", "Merged PR 7")
+		p.ran(everyTest)
 	})
 	t.Run("istack check always runs every test", func(t *testing.T) {
 		p := newRepairing(t)
