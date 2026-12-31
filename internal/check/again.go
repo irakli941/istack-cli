@@ -81,7 +81,9 @@ func (r *run) tests(ctx context.Context, c config.Check, log string, env []strin
 	if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return result, "", err
 	}
-	report := " --bail=0 --reporter=default --reporter=json --outputFile.json=" + quote(file)
+	if r.cfg.Trunk > 0 && r.Base != "" {
+		return r.trunk(ctx, c, vitest[1], head, file, log, env)
+	}
 
 	some, why, err := r.plan(ctx)
 	if err != nil {
@@ -91,10 +93,8 @@ func (r *run) tests(ctx context.Context, c config.Check, log string, env []strin
 		if why != "" {
 			fmt.Fprintln(r.Stdout, "Every test runs: "+why)
 		}
-		if result, err = shell.Quiet(ctx, r.Root, c.Command+report, log, env); err != nil {
-			return result, "", err
-		}
-		return result, "", r.keepFull(ctx, readFull(r.Root, head, file, log, result))
+		result, err = r.everyTest(ctx, c, head, file, log, env)
+		return result, "", err
 	}
 
 	note = some.note()
@@ -106,7 +106,7 @@ func (r *run) tests(ctx context.Context, c config.Check, log string, env []strin
 	for i, name := range names {
 		names[i] = quote("./" + name)
 	}
-	command := vitest[1] + " related --run" + report + " " + strings.Join(names, " ")
+	command := vitest[1] + " related --run" + reportTo(file) + " " + strings.Join(names, " ")
 	if result, err = shell.Quiet(ctx, r.Root, command, log, env); err != nil {
 		return result, "", err
 	}
@@ -131,6 +131,23 @@ func (r *run) tests(ctx context.Context, c config.Check, log string, env []strin
 		return r.tests(ctx, c, log, env) // All of them now, because the full run is of no use any more.
 	}
 	return result, fmt.Sprintf("%s. %d test files ran now", note, len(ran)), nil
+}
+
+func reportTo(file string) string {
+	return " --bail=0 --reporter=default --reporter=json --outputFile.json=" + quote(file)
+}
+
+// everyTest runs all of them and keeps how it went for the next merge.
+func (r *run) everyTest(ctx context.Context, c config.Check, head, file, log string, env []string) (shell.Result, error) {
+	// What an earlier try left must not count for this one.
+	if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return shell.Result{}, err
+	}
+	result, err := shell.Quiet(ctx, r.Root, c.Command+reportTo(file), log, env)
+	if err != nil {
+		return result, err
+	}
+	return result, r.keepFull(ctx, readFull(r.Root, head, file, log, result))
 }
 
 // plan decides which tests are enough. It returns nil when every test has to run, and why when

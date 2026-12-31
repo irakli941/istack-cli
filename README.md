@@ -86,6 +86,7 @@ after infra: terraform apply
 - `guards: <path>` is a file that holds a rule, such as the linter's settings. `harness/checks`, `.claude/settings.json` and `.githooks/` always count as guards.
 - `light: <path>` is a file or folder where a mistake loses no data and no money, such as wording or colours. See [Light changes](#light-changes). An `istack` older than v0.8.0 refuses this line.
 - `copied: <folder>` is a skill under `.claude/skills/` that came from another repository. `istack docs` doesn't check its links, so it can stay as it came. An `istack` older than v0.8.1 refuses this line.
+- `trunk: <hours>`, `always: <path>` and `full: <path>` let small pull requests go into `main` one by one, without a full run of the tests for each. See [One by one into main](#one-by-one-into-main). An `istack` older than v0.9.4 refuses these lines.
 - `after <path>: <step>` is something that has to be done by hand once a change to that file or folder is merged, such as a deploy that doesn't start by itself. `istack merge` ends with the steps the pull request asks for, and writes them into it. An `istack` older than v0.6.0 refuses this line.
 
 `tests`, `screens`, `guards`, `light`, `copied` and `after` can each have more than one line. A path is a [git pathspec](https://git-scm.com/docs/gitglossary#def_pathspec).
@@ -233,6 +234,31 @@ The full run counts on every machine, also on a new one in the cloud, once the b
 `istack check` always runs every test. The shorter way needs the test command to be `vitest run`, with or without `npx`, `pnpm exec` or the like in front, and no options. Any other command runs in full each time.
 
 What can slip through: vitest can't see which tests open a screen in a browser. A screen that was changed after the full run is tried only by the tests that failed, and the summary names it.
+
+### One by one into main
+
+When the tests take an hour, a full run for each pull request makes people save changes up and merge them in one go, and then the faults come in one go too. With these lines the full run belongs to `main`:
+
+```
+trunk: 12
+always: src/core
+always: src/server/*.test.ts
+full: package.json
+```
+
+A merge then runs, on top of the newest `main`:
+
+- the tests under the `always:` paths. Put there what is quick, and what is about money, access and people's data,
+- the tests the pull request changes, the ones that name a changed file, and the ones called like it: `cash.test.ts` for `pages/cash.tsx`,
+- the tests that failed in the last full run on `main`. They have to pass, so while `main` is broken only its repair gets in.
+
+The linter and every other check run in full, as always.
+
+The full run is `istack check` in a checkout of the newest `main`. Run it several times a day, on any machine: the result counts everywhere. When something has been in `main` for more than the hours after `trunk:` and no full run has covered it, the next merge runs every test itself. So a forgotten full run makes a merge slow, and never lets anything through.
+
+Every test also runs when the pull request changes a `full:` file, such as the list of packages, when a test that failed in the last full run is gone, or when that run failed outside its tests. A changed `guards:` file needs its reason and no full run, because the checks it is about run in full in every merge. The test command has to be the one that [a small repair](#after-a-small-repair) needs too.
+
+What can slip through: a pull request can break a test that it doesn't run. It is then in `main` until the next full run finds it. So give people only a version of `main` that passed a full run.
 
 ### Several at once
 
