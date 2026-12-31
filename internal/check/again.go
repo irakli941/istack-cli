@@ -1,7 +1,6 @@
 package check
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -52,6 +51,7 @@ type fullRun struct {
 	Files  int      // how many test files ran
 	Failed []string // the ones that failed in it
 	Owed   []string // the same, and the ones that failed when only some were run again
+	Stray  []string // the ones that failed only because an error outside their tests came from them
 	// Why nothing can be built on it, "" when something can.
 	Useless string
 }
@@ -60,6 +60,7 @@ type fullRun struct {
 type plan struct {
 	from    fullRun
 	owed    []string // test files that have to be in the report
+	main    []string // the ones of them that failed in main
 	touched []string // changed files
 	unseen  []string // changed screens
 	readers []string // tests that name a changed file
@@ -81,13 +82,12 @@ func (r *run) tests(ctx context.Context, c config.Check, log string, env []strin
 	if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return result, "", err
 	}
-	if r.cfg.Trunk > 0 && r.Base != "" {
-		return r.trunk(ctx, c, vitest[1], head, file, log, env)
-	}
-
-	some, why, err := r.plan(ctx)
+	some, why, err := r.repair(ctx)
 	if err != nil {
 		return result, "", err
+	}
+	if r.cfg.Trunk > 0 && r.Base != "" && some == nil {
+		return r.trunk(ctx, c, vitest[1], head, file, log, env)
 	}
 	if some == nil {
 		if why != "" {
@@ -112,8 +112,10 @@ func (r *run) tests(ctx context.Context, c config.Check, log string, env []strin
 	}
 	ran, failed, problem := readReport(r.Root, file)
 	if result.Reason != "" {
+		stray, known := strayFrom(log, ran)
+		failed = append(failed, stray...)
 		some.from.Owed = slices.Compact(slices.Sorted(slices.Values(slices.Concat(some.from.Owed, failed))))
-		if problem != "" || len(failed) == 0 {
+		if problem != "" || len(failed) == 0 || !known {
 			some.from.Useless = "the last run of some tests broke off"
 		}
 		return result, note, r.keepFull(ctx, some.from)
@@ -282,8 +284,11 @@ func (p plan) note() string {
 	if n := len(p.from.Failed); n > 0 {
 		failed = fmt.Sprintf("%s failed: %s", files(n, "test file"), strings.Join(p.from.Failed, ", "))
 	}
+	if len(p.from.Stray) > 0 {
+		failed += ". An error outside the tests came from " + strings.Join(p.from.Stray, ", ")
+	}
 	said := fmt.Sprintf("Run fully on %s, on %s, %s: %s, and %s", p.from.Commit[:min(9, len(p.from.Commit))], p.from.Where, p.from.When.Format("2006-01-02 15:04 UTC"), files(p.from.Files, "test file"), failed)
-	said += ". Only run again: "
+	said += ". " + onlyAgain
 	var again []string
 	if len(p.owed) > 0 {
 		again = append(again, "what failed")
@@ -292,6 +297,9 @@ func (p plan) note() string {
 		again = append(again, "the tests touched by the "+files(len(p.touched), "file")+" changed since")
 	}
 	said += cmp.Or(strings.Join(again, " and "), "nothing, because only pages changed since")
+	if len(p.main) > 0 {
+		said += ". Failed in main's last full run, so it has to pass: " + strings.Join(p.main, ", ")
+	}
 	if len(p.unseen) > 0 {
 		said += ". No test is known to open these changed screens: " + strings.Join(p.unseen, ", ")
 	}
@@ -392,17 +400,54 @@ func (r *run) keepFull(ctx context.Context, f fullRun) error {
 func readFull(root, commit, file, log string, result shell.Result) fullRun {
 	f := fullRun{Commit: commit, Where: ledger.Here(), When: time.Now().UTC()}
 	ran, failed, problem := readReport(root, file)
+	stray, known := strayFrom(log, ran)
+	f.Stray = slices.DeleteFunc(stray, func(name string) bool { return slices.Contains(failed, name) })
+	failed = slices.Sorted(slices.Values(slices.Concat(failed, f.Stray)))
 	f.Files, f.Failed, f.Owed, f.Useless = len(ran), failed, failed, problem
-	printed, err := os.ReadFile(log)
 	switch {
 	case f.Useless != "":
 	case len(ran) == 0:
 		f.Useless = "the last full run found no tests"
-	case result.Reason != "" && len(failed) == 0, err != nil, bytes.Contains(printed, []byte("Unhandled Error")):
+	case result.Reason != "" && len(failed) == 0, !known:
 		// Such an error belongs to no test, so no test can show that it is gone.
 		f.Useless = "the last full run also failed outside its tests"
 	}
 	return f
+}
+
+var (
+	colours  = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	caught   = regexp.MustCompile(`Vitest caught (\d+) unhandled errors? during the test run`)
+	cameFrom = regexp.MustCompile(`(?m)^This error originated in "([^"]+)" test file\.`)
+)
+
+// strayFrom returns the test files that vitest names for errors outside any test. An error stops
+// when its file runs clean again. known is false when one of them has no file, so nothing can show
+// that it is gone.
+func strayFrom(log string, ran []string) (from []string, known bool) {
+	data, err := os.ReadFile(log)
+	if err != nil {
+		return nil, false
+	}
+	printed := colours.ReplaceAllString(string(data), "")
+	if !strings.Contains(printed, "Unhandled Error") {
+		return nil, true
+	}
+	at := caught.FindAllStringSubmatchIndex(printed, -1)
+	if len(at) != 1 {
+		return nil, false
+	}
+	named := cameFrom.FindAllStringSubmatch(printed[at[0][1]:], -1)
+	if printed[at[0][2]:at[0][3]] != strconv.Itoa(len(named)) {
+		return nil, false
+	}
+	for _, name := range named {
+		if !slices.Contains(ran, name[1]) {
+			return nil, false
+		}
+		from = append(from, name[1])
+	}
+	return slices.Compact(slices.Sorted(slices.Values(from))), true
 }
 
 // readReport names the test files that ran and the ones that failed, as paths in the project.
