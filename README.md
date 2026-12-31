@@ -256,7 +256,7 @@ The linter and every other check run in full, as always.
 
 The full run is `istack check` in a checkout of the newest `main`. Run it several times a day, on any machine: the result counts everywhere. When something has been in `main` for more than the hours after `trunk:` and no full run has covered it, the next merge runs every test itself. So a forgotten full run makes a merge slow, and never lets anything through.
 
-Every test also runs when the pull request changes a `full:` file, such as the list of packages, when more than 10 test files failed in the last full run, when one that failed is gone, or when that run failed outside its tests. A changed `guards:` file needs its reason and no full run, because the checks it is about run in full in every merge. The test command has to be the one that [a small repair](#after-a-small-repair) needs too.
+Every test also runs when the pull request changes a `full:` file, such as the list of packages, when a test that failed in the last full run is gone, or when that run failed outside its tests. A changed `guards:` file needs its reason and no full run, because the checks it is about run in full in every merge. The test command has to be the one that [a small repair](#after-a-small-repair) needs too.
 
 What can slip through: a pull request can break a test that it doesn't run. It is then in `main` until the next full run finds it. So give people only a version of `main` that passed a full run.
 

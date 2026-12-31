@@ -91,9 +91,6 @@ func (r *run) choose(ctx context.Context) (pick *chosen, why string, err error) 
 		owed = append(owed, f.Owed...)
 	}
 	owed = slices.Compact(slices.Sorted(slices.Values(owed)))
-	if len(owed) > mostFailed {
-		return nil, fmt.Sprintf("%d test files failed in the last full run, and more than %d are too many to run by themselves", len(owed), mostFailed), nil
-	}
 
 	list := func(command []string, paths []string) ([]string, error) {
 		if len(paths) == 0 {
