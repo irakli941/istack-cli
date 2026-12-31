@@ -38,9 +38,9 @@ func (p *repairing) onMain() (int, string) {
 }
 
 // brokenMain puts a failing test in main, as when two pull requests don't fit together.
-func (p *repairing) brokenMain(test string) {
+func (p *repairing) brokenMain() {
 	p.t.Helper()
-	p.mainMoves(test, "FAIL\n")
+	p.mainMoves("tests/words.test.ts", "FAIL\n")
 	if code, _ := p.onMain(); code != cli.Failed {
 		p.t.Fatalf("the full run on main ended with %d", code)
 	}
@@ -95,7 +95,7 @@ func TestTrunk(t *testing.T) {
 	})
 	t.Run("while main is broken only its repair gets in", func(t *testing.T) {
 		p := newTrunk(t)
-		p.brokenMain("tests/words.test.ts")
+		p.brokenMain()
 		code, out := p.istack("merge", "7")
 		expect(t, code, out, cli.Failed, "what failed in the last full run, which has to pass before anything is merged: tests/words.test.ts", "Not merged: a check failed")
 		p.ran("related: cart clock pay words")
@@ -111,7 +111,7 @@ func TestTrunk(t *testing.T) {
 	})
 	t.Run("a full run that passed on a branch from before doesn't hide that main is broken", func(t *testing.T) {
 		p := newTrunk(t)
-		p.brokenMain("tests/words.test.ts")
+		p.brokenMain()
 		code, out := p.istack("check") // The branch doesn't have the fault yet.
 		expect(t, code, out, cli.OK)
 		p.runs()
@@ -120,7 +120,7 @@ func TestTrunk(t *testing.T) {
 	})
 	t.Run("a later full run on main that passes settles it", func(t *testing.T) {
 		p := newTrunk(t)
-		p.brokenMain("tests/words.test.ts")
+		p.brokenMain()
 		p.mainMoves("tests/words.test.ts", "fine\n")
 		if code, out := p.onMain(); code != cli.OK {
 			t.Fatal(out)
@@ -152,7 +152,7 @@ func TestTrunk(t *testing.T) {
 			t.Setenv("GIT_COMMITTER_DATE", "")
 		}, "something in main has waited more than 12 hours for a full run"},
 		"what failed in main is gone": {func(p *repairing) {
-			p.brokenMain("tests/words.test.ts")
+			p.brokenMain()
 			p.git("fetch", "--quiet", "origin")
 			p.git("merge", "--quiet", "--no-edit", "origin/main")
 			p.remove("tests/words.test.ts")
