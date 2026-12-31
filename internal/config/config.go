@@ -25,7 +25,10 @@ const Skills = ".claude/skills/"
 // only ever ships as a new level, so updating istack never turns a project red.
 const maxLevel = 5
 
-const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>", "screens: <path>", "tests: <path>", "guards: <path>", "light: <path>", "copied: <skill folder>" or "after <path>: <step>". A newer istack may know more lines: istack update`
+// A full run is forgotten after a week, so a longer wait would promise too much.
+const mostHours = 7 * 24
+
+const expected = `expected "istack: <level>", "check <name>: <command>", "format: <command>", "screens: <path>", "tests: <path>", "guards: <path>", "light: <path>", "copied: <skill folder>", "trunk: <hours>", "always: <path>", "full: <path>" or "after <path>: <step>". A newer istack may know more lines: istack update`
 
 // Check is one command a merge needs to pass.
 type Check struct {
@@ -51,6 +54,12 @@ type Config struct {
 	// Files where a mistake loses no data and no money, such as wording. A pull request that changes
 	// nothing else takes a shorter way.
 	Light []string
+	// How many hours a change may be in main before a full run of the tests has to cover it, 0 when each
+	// pull request needs a full run of its own.
+	Trunk int
+	// With Trunk: where the tests are that every merge runs, and the files whose change needs all of them.
+	Always []string
+	Full   []string
 	// Folders of skills copied from another repository, kept as they came.
 	Copied []string
 }
@@ -103,7 +112,27 @@ func Parse(r io.Reader) (Config, error) {
 	if cfg.Level >= 2 && len(cfg.Tests) == 0 {
 		return Config{}, fmt.Errorf(`%s has no "tests: <path>" line. Level 2 needs to know which files are tests, such as "tests: *_test.go"`, Path)
 	}
+	switch {
+	case cfg.Trunk == 0 && len(cfg.Always)+len(cfg.Full) > 0:
+		return Config{}, fmt.Errorf(`%s has an "always:" or "full:" line and no "trunk: <hours>". Without it every pull request gets a full run`, Path)
+	case cfg.Trunk > 0 && len(cfg.Always) == 0:
+		return Config{}, fmt.Errorf(`%s has "trunk:" and no "always: <path>" line. Name the tests that every merge runs, such as those about money`, Path)
+	case cfg.Trunk > 0 && cfg.Level < 2:
+		return Config{}, fmt.Errorf(`%s has "trunk:", which needs "istack: 2" or higher`, Path)
+	}
 	return cfg, nil
+}
+
+func (c *Config) setTrunk(value string) error {
+	hours, err := strconv.Atoi(value)
+	switch {
+	case c.Trunk != 0:
+		return errors.New(`a second "trunk:" line`)
+	case err != nil || hours < 1 || hours > mostHours:
+		return fmt.Errorf(`"trunk: %s" is not a number of hours from 1 to %d`, value, mostHours)
+	}
+	c.Trunk = hours
+	return nil
 }
 
 func (c *Config) add(line string) error {
@@ -128,6 +157,12 @@ func (c *Config) add(line string) error {
 		c.Guards = append(c.Guards, value)
 	case key == "light":
 		c.Light = append(c.Light, value)
+	case key == "trunk":
+		return c.setTrunk(value)
+	case key == "always":
+		c.Always = append(c.Always, value)
+	case key == "full":
+		c.Full = append(c.Full, value)
 	case key == "copied":
 		folder := path.Clean(value)
 		if !strings.HasPrefix(folder, Skills) {
