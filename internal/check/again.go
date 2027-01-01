@@ -391,7 +391,60 @@ func (r *run) keepFull(ctx context.Context, f fullRun) error {
 		return err
 	}
 	if err := ledger.Keep(ctx, r.Root, fullRuns, f.Commit, string(data)); err != nil {
-		fmt.Fprintf(r.Stderr, "could not tell other machines about this run, so after a repair a merge there runs every test: %v\n", err)
+		fmt.Fprintf(r.Stderr, "could not tell other machines about this run. The next istack check or istack merge here tries again, and until then a merge there can run every test: %v\n", err)
+	}
+	return nil
+}
+
+// SendFull tells the other machines about full runs that they never heard of, because GitHub was out
+// of reach when they ended. It stops nothing: what fails now goes with the next command.
+func SendFull(ctx context.Context, o Options) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := sendFull(ctx, o.Root); err != nil {
+		fmt.Fprintf(o.Stderr, "could not look whether other machines know the full runs from here: %v\n", err)
+	}
+}
+
+func sendFull(ctx context.Context, root string) error {
+	folder, err := git.Keep(ctx, root, fullRuns)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return err
+	}
+	mine := map[string]string{}
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(folder, entry.Name()))
+		if err != nil {
+			return err
+		}
+		var f fullRun
+		// One that can't be read is for keptFull to tell of.
+		if json.Unmarshal(data, &f) == nil && time.Since(f.When) < passLasts {
+			mine[f.Commit] = string(data)
+		}
+	}
+	if len(mine) == 0 {
+		return nil
+	}
+	page, err := ledger.Open(ctx, root)
+	if err != nil {
+		return err
+	}
+	for commit, text := range mine {
+		known, err := page.Find(ctx, fullRuns, commit, int(passLasts/(24*time.Hour))+1)
+		if err != nil {
+			return err
+		}
+		if known != "" {
+			continue
+		}
+		if err := ledger.Keep(ctx, root, fullRuns, commit, text); err != nil {
+			return err
+		}
 	}
 	return nil
 }

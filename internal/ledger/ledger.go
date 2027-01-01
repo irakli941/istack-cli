@@ -33,6 +33,21 @@ const (
 	keepDays = 30
 )
 
+// Patience is how long each try to reach GitHub may take. The first is short, because a connection
+// that gets no answer never does. The later ones leave time for a slow line. Only tests change it.
+var Patience = []time.Duration{15 * time.Second, 30 * time.Second, time.Minute}
+
+// ask runs a git command that reads from GitHub, and again when there was no answer.
+func ask(ctx context.Context, root string, args ...string) (out string, err error) {
+	for _, patience := range Patience {
+		out, err = git.Contact(ctx, root, patience, args...)
+		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
+	}
+	return out, err
+}
+
 // Page is the ledger as it was at one moment.
 type Page struct {
 	root, commit string
@@ -45,7 +60,7 @@ func Open(ctx context.Context, root string) (Page, error) {
 	if !hasOrigin(ctx, root) {
 		return page, nil
 	}
-	listed, err := git.Output(ctx, root, "ls-remote", "origin", ref)
+	listed, err := ask(ctx, root, "ls-remote", "origin", ref)
 	if err != nil {
 		return page, err
 	}
@@ -55,7 +70,7 @@ func Open(ctx context.Context, root string) (Page, error) {
 	}
 	if _, err := git.Output(ctx, root, "cat-file", "-e", page.commit+"^{commit}"); err != nil {
 		// Without FETCH_HEAD, because a merge that is going on here reads it.
-		if _, err := git.Output(ctx, root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ref); err != nil {
+		if _, err := ask(ctx, root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ref); err != nil {
 			return page, err
 		}
 	}
@@ -163,7 +178,8 @@ func write(ctx context.Context, root, why string, change func(Page) (map[string]
 		if err != nil {
 			return err
 		}
-		_, refused := git.Output(ctx, root, "push", "--quiet", "origin", commit+":"+ref)
+		patience := Patience[min(refusals, len(Patience)-1)]
+		_, refused := git.Contact(ctx, root, patience, "push", "--quiet", "origin", commit+":"+ref)
 		if refused == nil {
 			return nil
 		}

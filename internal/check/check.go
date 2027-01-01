@@ -59,6 +59,7 @@ func Run(ctx context.Context, cfg config.Config, o Options) (bool, error) {
 		}
 	}
 
+	SendFull(ctx, o)
 	r := &run{Options: o, cfg: cfg, at: revision(ctx, o.Root)}
 	// The pull request's own rules answer in seconds, so they go before checks that take minutes.
 	if o.PR != 0 && cfg.Level >= 2 {

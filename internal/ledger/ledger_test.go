@@ -35,6 +35,26 @@ func machines(t *testing.T, count int) []string {
 	return clones
 }
 
+// hurried makes every try to reach GitHub end after patience.
+func hurried(t *testing.T, patience time.Duration) {
+	t.Helper()
+	usual := ledger.Patience
+	ledger.Patience = []time.Duration{patience, patience, patience}
+	t.Cleanup(func() { ledger.Patience = usual })
+}
+
+// silentOnce is GitHub's side of a git command that gives no answer the first time.
+func silentOnce(t *testing.T, command string) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "silent")
+	text := "#!/bin/sh\nif mkdir '" + dir + "/asked' 2>/dev/null; then exec sleep 60; fi\nexec git " + command + " \"$@\"\n"
+	if err := os.WriteFile(script, []byte(text), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -144,6 +164,32 @@ func TestKeep(t *testing.T) {
 		err := ledger.Keep(t.Context(), m[0], "passed", "abc", "text")
 		if err == nil || !strings.Contains(err.Error(), "no such right") {
 			t.Errorf("got %v", err)
+		}
+	})
+	for command, setting := range map[string]string{"upload-pack": "remote.origin.uploadpack", "receive-pack": "remote.origin.receivepack"} {
+		t.Run("tries again when GitHub gives no answer to a "+command, func(t *testing.T) {
+			hurried(t, 2*time.Second)
+			m := machines(t, 2)
+			git(t, m[0], "config", setting, silentOnce(t, command))
+			if err := ledger.Keep(t.Context(), m[0], "passed", "abc", "text"); err != nil {
+				t.Fatal(err)
+			}
+			if got := find(t, m[1], "passed", "abc", 7); got != "text" {
+				t.Errorf("found %q", got)
+			}
+		})
+	}
+	t.Run("gives up when GitHub never answers", func(t *testing.T) {
+		hurried(t, 100*time.Millisecond)
+		m := machines(t, 1)
+		git(t, m[0], "config", "remote.origin.uploadpack", "sleep 60; true")
+		start := time.Now()
+		err := ledger.Keep(t.Context(), m[0], "passed", "abc", "text")
+		if err == nil || !strings.Contains(err.Error(), "no answer within") {
+			t.Errorf("got %v", err)
+		}
+		if took := time.Since(start); took > 20*time.Second {
+			t.Errorf("it took %s", took)
 		}
 	})
 	t.Run("does nothing without an origin", func(t *testing.T) {
