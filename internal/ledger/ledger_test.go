@@ -211,6 +211,18 @@ func TestKeep(t *testing.T) {
 			t.Errorf("it waited %s for the program", took)
 		}
 	})
+	t.Run("a slow line gets through on the last try", func(t *testing.T) {
+		m := machines(t, 2)
+		if err := ledger.Keep(t.Context(), m[0], "passed", "abc", "text"); err != nil {
+			t.Fatal(err)
+		}
+		hurried(t, time.Second)
+		ledger.Patience[len(ledger.Patience)-1] = time.Minute
+		git(t, m[1], "config", "remote.origin.uploadpack", "sleep 3; git-upload-pack")
+		if got := find(t, m[1], "passed", "abc", 7); got != "text" {
+			t.Errorf("found %q", got)
+		}
+	})
 	t.Run("gives up when GitHub never answers", func(t *testing.T) {
 		hurried(t, 100*time.Millisecond)
 		m := machines(t, 1)
