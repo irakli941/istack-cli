@@ -179,6 +179,38 @@ func TestKeep(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a line that builds on the one there is made again when another machine was quicker", func(t *testing.T) {
+		m := machines(t, 2)
+		asked := 0
+		err := ledger.Tell(t.Context(), m[0], "passed", "abc", func(known string) (string, error) {
+			if asked++; asked == 1 {
+				if err := ledger.Keep(t.Context(), m[1], "passed", "abc", "theirs"); err != nil {
+					t.Error(err)
+				}
+			}
+			return known + " and mine", nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := find(t, m[1], "passed", "abc", 7); got != "theirs and mine" {
+			t.Errorf("found %q", got)
+		}
+	})
+	t.Run("a command that leaves a program behind still counts", func(t *testing.T) {
+		m := machines(t, 2)
+		if err := ledger.Keep(t.Context(), m[0], "passed", "abc", "text"); err != nil {
+			t.Fatal(err)
+		}
+		git(t, m[1], "config", "remote.origin.uploadpack", "sleep 20 & git-upload-pack")
+		start := time.Now()
+		if got := find(t, m[1], "passed", "abc", 7); got != "text" {
+			t.Errorf("found %q", got)
+		}
+		if took := time.Since(start); took > 15*time.Second {
+			t.Errorf("it waited %s for the program", took)
+		}
+	})
 	t.Run("gives up when GitHub never answers", func(t *testing.T) {
 		hurried(t, 100*time.Millisecond)
 		m := machines(t, 1)

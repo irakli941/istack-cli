@@ -34,8 +34,9 @@ const (
 )
 
 // Patience is how long each try to reach GitHub may take. The first is short, because a connection
-// that gets no answer never does. The later ones leave time for a slow line. Only tests change it.
-var Patience = []time.Duration{15 * time.Second, 30 * time.Second, time.Minute}
+// that gets no answer never does. The last is longer than git itself waits for an answer, so that a
+// slow line gets through. Only tests change it.
+var Patience = []time.Duration{15 * time.Second, 30 * time.Second, 3 * time.Minute}
 
 // ask runs a git command that reads from GitHub, and again when there was no answer.
 func ask(ctx context.Context, root string, args ...string) (out string, err error) {
@@ -145,12 +146,32 @@ func parts(name string) (kind, date, key string, ok bool) {
 // Keep writes a line that every machine can find for some days. Without an origin nobody else
 // could read it, so it does nothing.
 func Keep(ctx context.Context, root, kind, key, text string) error {
+	return Tell(ctx, root, kind, key, func(string) (string, error) { return text, nil })
+}
+
+// errNothing ends a write that has nothing to say.
+var errNothing = errors.New("nothing to write")
+
+// Tell is Keep for a line that depends on the one that is there. news gets that one, "" for none,
+// and returns what to keep, "" for nothing. It is asked again when another machine was quicker.
+func Tell(ctx context.Context, root, kind, key string, news func(known string) (string, error)) error {
 	if !hasOrigin(ctx, root) {
 		return nil
 	}
 	now := time.Now().UTC()
 	oldest := now.AddDate(0, 0, -keepDays).Format(day)
-	return write(ctx, root, "Keep "+kind+" "+key, func(p Page) (map[string]string, error) {
+	err := write(ctx, root, "Keep "+kind+" "+key, func(p Page) (map[string]string, error) {
+		known, err := p.Find(ctx, kind, key, keepDays)
+		if err != nil {
+			return nil, err
+		}
+		text, err := news(known)
+		if err != nil {
+			return nil, err
+		}
+		if text == "" {
+			return nil, errNothing
+		}
 		change := map[string]string{kind + "-" + now.Format(day) + "-" + key: text}
 		for name := range p.files {
 			if _, date, _, ok := parts(name); ok && date < oldest {
@@ -159,6 +180,10 @@ func Keep(ctx context.Context, root, kind, key, text string) error {
 		}
 		return change, nil
 	})
+	if errors.Is(err, errNothing) {
+		return nil
+	}
+	return err
 }
 
 // write adds one commit to the ledger. change says what each file holds from now on, "" for one

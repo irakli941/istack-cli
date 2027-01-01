@@ -154,7 +154,9 @@ func check(ctx context.Context, p Process, args []string) int {
 	}
 	return p.inProject(ctx, func(root string, cfg config.Config) (bool, error) {
 		p.used(ctx, root, parts.Check)
-		return checks.Run(ctx, cfg, checks.Options{Root: root, PR: *pr, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events, Session: p.Session})
+		o := checks.Options{Root: root, PR: *pr, Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr, Events: p.Events, Session: p.Session}
+		checks.SendFull(ctx, o)
+		return checks.Run(ctx, cfg, o)
 	})
 }
 

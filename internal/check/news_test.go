@@ -24,6 +24,7 @@ func TestNews(t *testing.T) {
 		"a test failed here since":            {run(noon, "", "a", "c"), new(run(noon, "", "a")), new(run(noon, "", "a", "c"))},
 		"each saw another test fail":          {run(noon, "", "a", "c"), new(run(noon, "", "a", "b")), new(run(noon, "", "a", "b", "c"))},
 		"it turned out to be of no use":       {run(noon, "no use", "a"), new(run(noon, "", "a")), new(run(noon, "no use", "a"))},
+		"they name a failed test twice":       {run(noon, "", "a", "b"), new(run(noon, "", "a", "a")), new(run(noon, "", "a", "b"))},
 		"every test ran again here":           {run(later, ""), new(run(noon, "", "a")), new(run(later, ""))},
 		"every test ran again on another one": {run(noon, "", "a"), new(run(later, "")), nil},
 	} {

@@ -363,13 +363,11 @@ func (f fullRun) news(known string) (string, error) {
 			return "", nil
 		}
 		if theirs.When.Equal(f.When) {
-			before := len(theirs.Owed)
-			wasUseless := theirs.Useless != ""
-			theirs.learn(f)
-			if len(theirs.Owed) == before && wasUseless == (theirs.Useless != "") {
+			isNew := func(name string) bool { return !slices.Contains(theirs.Owed, name) }
+			if !slices.ContainsFunc(f.Owed, isNew) && (f.Useless == "" || theirs.Useless != "") {
 				return "", nil
 			}
-			f = theirs
+			f.learn(theirs)
 		}
 	}
 	data, err := json.Marshal(f)
@@ -419,7 +417,7 @@ func (r *run) keepFull(ctx context.Context, f fullRun) error {
 	if err := os.WriteFile(filepath.Join(folder, f.Commit), data, 0o600); err != nil {
 		return err
 	}
-	if err := ledger.Keep(ctx, r.Root, fullRuns, f.Commit, string(data)); err != nil {
+	if err := ledger.Tell(ctx, r.Root, fullRuns, f.Commit, f.news); err != nil {
 		fmt.Fprintf(r.Stderr, "could not tell other machines about this run. The next istack check or istack merge here tries again, and until then a merge there can run every test: %v\n", err)
 	}
 	return nil
@@ -428,7 +426,7 @@ func (r *run) keepFull(ctx context.Context, f fullRun) error {
 // SendFull tells the other machines about full runs that they never heard of, because GitHub was out
 // of reach when they ended. It stops nothing: what fails now goes with the next command.
 func SendFull(ctx context.Context, o Options) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	if err := sendFull(ctx, o.Root); err != nil {
 		fmt.Fprintf(o.Stderr, "could not look whether other machines know the full runs from here: %v\n", err)
@@ -459,6 +457,7 @@ func sendFull(ctx context.Context, root string) error {
 	if len(mine) == 0 {
 		return nil
 	}
+	// One look is enough to see that the others know everything, which is so nearly every time.
 	page, err := ledger.Open(ctx, root)
 	if err != nil {
 		return err
@@ -475,7 +474,7 @@ func sendFull(ctx context.Context, root string) error {
 		if text == "" {
 			continue
 		}
-		if err := ledger.Keep(ctx, root, fullRuns, f.Commit, text); err != nil {
+		if err := ledger.Tell(ctx, root, fullRuns, f.Commit, f.news); err != nil {
 			return err
 		}
 	}
