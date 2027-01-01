@@ -211,14 +211,15 @@ func TestKeep(t *testing.T) {
 			t.Errorf("it waited %s for the program", took)
 		}
 	})
-	t.Run("a slow line gets through on the last try", func(t *testing.T) {
+	t.Run("a page that takes long to fetch gets through on the last try", func(t *testing.T) {
 		m := machines(t, 2)
 		if err := ledger.Keep(t.Context(), m[0], "passed", "abc", "text"); err != nil {
 			t.Fatal(err)
 		}
-		hurried(t, time.Second)
-		ledger.Patience[len(ledger.Patience)-1] = time.Minute
-		git(t, m[1], "config", "remote.origin.uploadpack", "sleep 3; git-upload-pack")
+		hurried(t, 2*time.Second)
+		// It answers at once which page is the newest, and is slow to send it.
+		asked := filepath.Join(t.TempDir(), "asked")
+		git(t, m[1], "config", "remote.origin.uploadpack", "mkdir '"+asked+"' 2>/dev/null || sleep 5; git-upload-pack")
 		if got := find(t, m[1], "passed", "abc", 7); got != "text" {
 			t.Errorf("found %q", got)
 		}

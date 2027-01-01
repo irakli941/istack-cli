@@ -146,7 +146,7 @@ func (t *Turn) Hold(ctx context.Context) error {
 func (t *Turn) Release(ctx context.Context, ended, why string) error {
 	t.stop()
 	<-t.done
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	defer cancel()
 	said := ended + ": " + t.me.What
 	if why != "" {

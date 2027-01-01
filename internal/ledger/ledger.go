@@ -34,13 +34,16 @@ const (
 )
 
 // Patience is how long each try to reach GitHub may take. The first is short, because a connection
-// that gets no answer never does. The last is longer than git itself waits for an answer, so that a
-// slow line gets through. Only tests change it.
-var Patience = []time.Duration{15 * time.Second, 30 * time.Second, 3 * time.Minute}
+// that gets no answer never does. Only tests change it.
+var Patience = []time.Duration{15 * time.Second, 30 * time.Second, time.Minute}
+
+// The last try to fetch the ledger may take this long, because on a slow line its whole history
+// does. GitHub has just answered then, so this is no wait for silence.
+const fetchPatience = 3 * time.Minute
 
 // ask runs a git command that reads from GitHub, and again when there was no answer.
-func ask(ctx context.Context, root string, args ...string) (out string, err error) {
-	for _, patience := range Patience {
+func ask(ctx context.Context, root string, tries []time.Duration, args ...string) (out string, err error) {
+	for _, patience := range tries {
 		out, err = git.Contact(ctx, root, patience, args...)
 		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
 			break
@@ -61,7 +64,7 @@ func Open(ctx context.Context, root string) (Page, error) {
 	if !hasOrigin(ctx, root) {
 		return page, nil
 	}
-	listed, err := ask(ctx, root, "ls-remote", "origin", ref)
+	listed, err := ask(ctx, root, Patience, "ls-remote", "origin", ref)
 	if err != nil {
 		return page, err
 	}
@@ -71,7 +74,8 @@ func Open(ctx context.Context, root string) (Page, error) {
 	}
 	if _, err := git.Output(ctx, root, "cat-file", "-e", page.commit+"^{commit}"); err != nil {
 		// Without FETCH_HEAD, because a merge that is going on here reads it.
-		if _, err := ask(ctx, root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ref); err != nil {
+		tries := append(slices.Clone(Patience[:len(Patience)-1]), fetchPatience)
+		if _, err := ask(ctx, root, tries, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ref); err != nil {
 			return page, err
 		}
 	}
