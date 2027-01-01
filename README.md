@@ -279,6 +279,7 @@ What every machine has to know is kept in a branch of its own on GitHub, `istack
 - The branch's commits tell how each merge ended: `Done`, or `Not merged` and why. `Ended` means that a fault came after GitHub was asked to merge, so look at the pull request. An `istack` up to v0.9.1 wrote `Done` every time.
 - A pass counts everywhere, named by the exact files it covers. One where a check skipped itself counts only on the machine it ran on. What passed on Linux counts on a Mac, so a fault that only a Mac shows is not found by a merge that uses such a pass.
 - An `istack prove` that passed counts everywhere too, for 30 days.
+- When GitHub gives no answer, `istack` stops waiting after 15 seconds and tries again twice, with more patience each time. A full run that still can't be sent stays on its machine, and the next `istack check` or `istack merge` there sends it.
 - Whoever can push to the repository can write there. The branch stops accidents, not intent.
 - An `istack` up to v0.9.0 doesn't know the branch. Update every machine that merges.
 

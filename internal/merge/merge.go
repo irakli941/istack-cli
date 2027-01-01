@@ -113,6 +113,7 @@ func inTurn(ctx context.Context, o check.Options, what string, worthIt func() er
 	if err := worthIt(); err != nil {
 		return err
 	}
+	check.SendFull(ctx, o)
 	turn, err := ledger.Take(ctx, o.Root, what+" on "+ledger.Here(), ledger.Usual, o.Stdout, worthIt)
 	if err != nil {
 		return err

@@ -33,6 +33,25 @@ const (
 	keepDays = 30
 )
 
+// Patience is how long each try to reach GitHub may take. The first is short, because a connection
+// that gets no answer never does. Only tests change it.
+var Patience = []time.Duration{15 * time.Second, 30 * time.Second, time.Minute}
+
+// The last try to fetch the ledger may take this long, because on a slow line its whole history
+// does. GitHub has just answered then, so this is no wait for silence.
+const fetchPatience = 3 * time.Minute
+
+// ask runs a git command that reads from GitHub, and again when there was no answer.
+func ask(ctx context.Context, root string, tries []time.Duration, args ...string) (out string, err error) {
+	for _, patience := range tries {
+		out, err = git.Contact(ctx, root, patience, args...)
+		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
+	}
+	return out, err
+}
+
 // Page is the ledger as it was at one moment.
 type Page struct {
 	root, commit string
@@ -45,7 +64,7 @@ func Open(ctx context.Context, root string) (Page, error) {
 	if !hasOrigin(ctx, root) {
 		return page, nil
 	}
-	listed, err := git.Output(ctx, root, "ls-remote", "origin", ref)
+	listed, err := ask(ctx, root, Patience, "ls-remote", "origin", ref)
 	if err != nil {
 		return page, err
 	}
@@ -55,7 +74,8 @@ func Open(ctx context.Context, root string) (Page, error) {
 	}
 	if _, err := git.Output(ctx, root, "cat-file", "-e", page.commit+"^{commit}"); err != nil {
 		// Without FETCH_HEAD, because a merge that is going on here reads it.
-		if _, err := git.Output(ctx, root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ref); err != nil {
+		tries := append(slices.Clone(Patience[:len(Patience)-1]), fetchPatience)
+		if _, err := ask(ctx, root, tries, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ref); err != nil {
 			return page, err
 		}
 	}
@@ -130,12 +150,32 @@ func parts(name string) (kind, date, key string, ok bool) {
 // Keep writes a line that every machine can find for some days. Without an origin nobody else
 // could read it, so it does nothing.
 func Keep(ctx context.Context, root, kind, key, text string) error {
+	return Tell(ctx, root, kind, key, func(string) (string, error) { return text, nil })
+}
+
+// errNothing ends a write that has nothing to say.
+var errNothing = errors.New("nothing to write")
+
+// Tell is Keep for a line that depends on the one that is there. news gets that one, "" for none,
+// and returns what to keep, "" for nothing. It is asked again when another machine was quicker.
+func Tell(ctx context.Context, root, kind, key string, news func(known string) (string, error)) error {
 	if !hasOrigin(ctx, root) {
 		return nil
 	}
 	now := time.Now().UTC()
 	oldest := now.AddDate(0, 0, -keepDays).Format(day)
-	return write(ctx, root, "Keep "+kind+" "+key, func(p Page) (map[string]string, error) {
+	err := write(ctx, root, "Keep "+kind+" "+key, func(p Page) (map[string]string, error) {
+		known, err := p.Find(ctx, kind, key, keepDays)
+		if err != nil {
+			return nil, err
+		}
+		text, err := news(known)
+		if err != nil {
+			return nil, err
+		}
+		if text == "" {
+			return nil, errNothing
+		}
 		change := map[string]string{kind + "-" + now.Format(day) + "-" + key: text}
 		for name := range p.files {
 			if _, date, _, ok := parts(name); ok && date < oldest {
@@ -144,6 +184,10 @@ func Keep(ctx context.Context, root, kind, key, text string) error {
 		}
 		return change, nil
 	})
+	if errors.Is(err, errNothing) {
+		return nil
+	}
+	return err
 }
 
 // write adds one commit to the ledger. change says what each file holds from now on, "" for one
@@ -163,7 +207,8 @@ func write(ctx context.Context, root, why string, change func(Page) (map[string]
 		if err != nil {
 			return err
 		}
-		_, refused := git.Output(ctx, root, "push", "--quiet", "origin", commit+":"+ref)
+		patience := Patience[min(refusals, len(Patience)-1)]
+		_, refused := git.Contact(ctx, root, patience, "push", "--quiet", "origin", commit+":"+ref)
 		if refused == nil {
 			return nil
 		}

@@ -330,9 +330,7 @@ func (r *run) newestFull(ctx context.Context) (*fullRun, error) {
 		case time.Since(f.When) > passLasts || newest != nil && f.When.Before(newest.When):
 			continue
 		case newest != nil && f.When.Equal(newest.When) && f.Commit == newest.Commit:
-			// The same run as two machines know it. Each may have seen tests fail since.
-			newest.Owed = slices.Compact(slices.Sorted(slices.Values(slices.Concat(newest.Owed, f.Owed))))
-			newest.Useless = cmp.Or(newest.Useless, f.Useless)
+			newest.learn(f)
 			continue
 		}
 		// A commit that git doesn't have here is no part of this branch either.
@@ -345,6 +343,35 @@ func (r *run) newestFull(ctx context.Context) (*fullRun, error) {
 		newest = &f
 	}
 	return newest, nil
+}
+
+// learn adds what another machine knows of the same run. Each may have seen tests fail since.
+func (f *fullRun) learn(other fullRun) {
+	f.Owed = slices.Compact(slices.Sorted(slices.Values(slices.Concat(f.Owed, other.Owed))))
+	f.Useless = cmp.Or(f.Useless, other.Useless)
+}
+
+// news is what the other machines should know of a full run after this one told them, "" when they
+// know it all. known is what they have, "" for nothing.
+func (f fullRun) news(known string) (string, error) {
+	if known != "" {
+		var theirs fullRun
+		if err := json.Unmarshal([]byte(known), &theirs); err != nil {
+			return "", err
+		}
+		if theirs.When.After(f.When) {
+			return "", nil
+		}
+		if theirs.When.Equal(f.When) {
+			isNew := func(name string) bool { return !slices.Contains(theirs.Owed, name) }
+			if !slices.ContainsFunc(f.Owed, isNew) && (f.Useless == "" || theirs.Useless != "") {
+				return "", nil
+			}
+			f.learn(theirs)
+		}
+	}
+	data, err := json.Marshal(f)
+	return string(data), err
 }
 
 // keptFull returns the full runs that this machine kept and the ones that others shared.
@@ -390,8 +417,66 @@ func (r *run) keepFull(ctx context.Context, f fullRun) error {
 	if err := os.WriteFile(filepath.Join(folder, f.Commit), data, 0o600); err != nil {
 		return err
 	}
-	if err := ledger.Keep(ctx, r.Root, fullRuns, f.Commit, string(data)); err != nil {
-		fmt.Fprintf(r.Stderr, "could not tell other machines about this run, so after a repair a merge there runs every test: %v\n", err)
+	if err := ledger.Tell(ctx, r.Root, fullRuns, f.Commit, f.news); err != nil {
+		fmt.Fprintf(r.Stderr, "could not tell other machines about this run. The next istack check or istack merge here tries again, and until then a merge there can run every test: %v\n", err)
+	}
+	return nil
+}
+
+// SendFull tells the other machines about full runs that they never heard of, because GitHub was out
+// of reach when they ended. It stops nothing: what fails now goes with the next command.
+func SendFull(ctx context.Context, o Options) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if err := sendFull(ctx, o.Root); err != nil {
+		fmt.Fprintf(o.Stderr, "could not look whether other machines know the full runs from here: %v\n", err)
+	}
+}
+
+func sendFull(ctx context.Context, root string) error {
+	folder, err := git.Keep(ctx, root, fullRuns)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return err
+	}
+	var mine []fullRun
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(folder, entry.Name()))
+		if err != nil {
+			return err
+		}
+		var f fullRun
+		// One that can't be read is for keptFull to tell of.
+		if json.Unmarshal(data, &f) == nil && time.Since(f.When) < passLasts {
+			mine = append(mine, f)
+		}
+	}
+	if len(mine) == 0 {
+		return nil
+	}
+	// One look is enough to see that the others know everything, which is so nearly every time.
+	page, err := ledger.Open(ctx, root)
+	if err != nil {
+		return err
+	}
+	for _, f := range mine {
+		known, err := page.Find(ctx, fullRuns, f.Commit, int(passLasts/(24*time.Hour))+1)
+		if err != nil {
+			return err
+		}
+		text, err := f.news(known)
+		if err != nil {
+			return err
+		}
+		if text == "" {
+			continue
+		}
+		if err := ledger.Tell(ctx, root, fullRuns, f.Commit, f.news); err != nil {
+			return err
+		}
 	}
 	return nil
 }

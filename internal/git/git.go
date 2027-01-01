@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 const notARepository = 128 // what git exits with outside a work tree
@@ -26,30 +27,46 @@ func Environ() []string {
 
 // Output runs git in dir and returns what it printed, without the final newline.
 func Output(ctx context.Context, dir string, args ...string) (string, error) {
-	return output(ctx, dir, Environ(), "", args)
+	return output(ctx, dir, Environ(), "", args, 0)
+}
+
+// Contact is Output for a command that talks to GitHub. A connection can get no answer at all, and
+// git would wait minutes for it. So one that takes longer than patience is stopped. The error is
+// context.DeadlineExceeded then, unless ctx itself ended.
+func Contact(ctx context.Context, dir string, patience time.Duration, args ...string) (string, error) {
+	one, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	// The program that git talks to GitHub with can outlive it and hold the output open.
+	out, err := output(one, dir, Environ(), "", args, time.Second)
+	if err != nil && ctx.Err() == nil && one.Err() != nil {
+		return "", fmt.Errorf("git %s: no answer within %s: %w", strings.Join(args, " "), patience, one.Err())
+	}
+	return out, err
 }
 
 // Input is Output for a command that reads text.
 func Input(ctx context.Context, dir, text string, args ...string) (string, error) {
-	return output(ctx, dir, Environ(), text, args)
+	return output(ctx, dir, Environ(), text, args, 0)
 }
 
 // InHook is Output for a command that git itself started from a hook. It reads and writes the
 // index git named there, which "git commit -a" keeps apart from the usual one.
 func InHook(ctx context.Context, dir string, args ...string) (string, error) {
-	return output(ctx, dir, os.Environ(), "", args)
+	return output(ctx, dir, os.Environ(), "", args, 0)
 }
 
-func output(ctx context.Context, dir string, env []string, stdin string, args []string) (string, error) {
+func output(ctx context.Context, dir string, env []string, stdin string, args []string, leave time.Duration) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(stdin)
 	Gently(cmd)
+	cmd.WaitDelay = leave
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
+	// Git itself ended well then, and only a program it started, such as ssh, stays.
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSuffix(string(out), "\n"), nil

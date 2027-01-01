@@ -1,11 +1,14 @@
 package cli_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/irakli941/istack-cli/internal/cli"
+	"github.com/irakli941/istack-cli/internal/ledger"
 )
 
 // newTrunk is a project with a "trunk:" line. The clock and pay tests always run. Its pull request
@@ -47,6 +50,38 @@ func (p *repairing) brokenMain() {
 }
 
 func TestTrunk(t *testing.T) {
+	t.Run("a full run that GitHub never heard of is sent with the next command, once", func(t *testing.T) {
+		p := newTrunk(t)
+		other := p.elsewhere()
+		other.git("switch", "--quiet", "main")
+		hook := filepath.Join(p.gitHub, "remote.git", "hooks", "pre-receive")
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if code, out := other.istack("check"); code != cli.OK {
+			t.Fatalf("a check failed because GitHub was out of reach:\n%s", out)
+		}
+		if err := os.Remove(hook); err != nil {
+			t.Fatal(err)
+		}
+		p.runs()
+		first := other.git("rev-parse", "HEAD")
+		for range 2 {
+			// A check that ends before its tests, so that it keeps no full run of its own.
+			other.write("harness/checks", "istack: 1\ncheck lint: false\ncheck test: true\n")
+			other.istack("check")
+			other.git("fetch", "--quiet", "origin", ledger.Branch)
+			got := other.git("ls-tree", "--name-only", "FETCH_HEAD")
+			if strings.Count(got, "fullruns-") != 1 || !strings.Contains(got, first) {
+				t.Errorf("GitHub should have the full run of %s alone:\n%s", first, got)
+			}
+			if commits := other.git("rev-list", "--count", "FETCH_HEAD"); commits != "1" {
+				t.Errorf("it was sent more than once: %s commits", commits)
+			}
+		}
+		code, out := p.istack("merge", "7")
+		expect(t, code, out, cli.OK, "Not every test runs. Main's last full run was on ", "Merged PR 7")
+	})
 	t.Run("a merge runs the tests that always run and its own", func(t *testing.T) {
 		p := newTrunk(t)
 		p.onMain()
