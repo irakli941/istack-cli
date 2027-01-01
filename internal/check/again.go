@@ -330,9 +330,7 @@ func (r *run) newestFull(ctx context.Context) (*fullRun, error) {
 		case time.Since(f.When) > passLasts || newest != nil && f.When.Before(newest.When):
 			continue
 		case newest != nil && f.When.Equal(newest.When) && f.Commit == newest.Commit:
-			// The same run as two machines know it. Each may have seen tests fail since.
-			newest.Owed = slices.Compact(slices.Sorted(slices.Values(slices.Concat(newest.Owed, f.Owed))))
-			newest.Useless = cmp.Or(newest.Useless, f.Useless)
+			newest.learn(f)
 			continue
 		}
 		// A commit that git doesn't have here is no part of this branch either.
@@ -345,6 +343,37 @@ func (r *run) newestFull(ctx context.Context) (*fullRun, error) {
 		newest = &f
 	}
 	return newest, nil
+}
+
+// learn adds what another machine knows of the same run. Each may have seen tests fail since.
+func (f *fullRun) learn(other fullRun) {
+	f.Owed = slices.Compact(slices.Sorted(slices.Values(slices.Concat(f.Owed, other.Owed))))
+	f.Useless = cmp.Or(f.Useless, other.Useless)
+}
+
+// news is what the other machines should know of a full run after this one told them, "" when they
+// know it all. known is what they have, "" for nothing.
+func (f fullRun) news(known string) (string, error) {
+	if known != "" {
+		var theirs fullRun
+		if err := json.Unmarshal([]byte(known), &theirs); err != nil {
+			return "", err
+		}
+		if theirs.When.After(f.When) {
+			return "", nil
+		}
+		if theirs.When.Equal(f.When) {
+			before := len(theirs.Owed)
+			wasUseless := theirs.Useless != ""
+			theirs.learn(f)
+			if len(theirs.Owed) == before && wasUseless == (theirs.Useless != "") {
+				return "", nil
+			}
+			f = theirs
+		}
+	}
+	data, err := json.Marshal(f)
+	return string(data), err
 }
 
 // keptFull returns the full runs that this machine kept and the ones that others shared.
@@ -415,7 +444,7 @@ func sendFull(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	mine := map[string]string{}
+	var mine []fullRun
 	for _, entry := range entries {
 		data, err := os.ReadFile(filepath.Join(folder, entry.Name()))
 		if err != nil {
@@ -424,7 +453,7 @@ func sendFull(ctx context.Context, root string) error {
 		var f fullRun
 		// One that can't be read is for keptFull to tell of.
 		if json.Unmarshal(data, &f) == nil && time.Since(f.When) < passLasts {
-			mine[f.Commit] = string(data)
+			mine = append(mine, f)
 		}
 	}
 	if len(mine) == 0 {
@@ -434,15 +463,19 @@ func sendFull(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	for commit, text := range mine {
-		known, err := page.Find(ctx, fullRuns, commit, int(passLasts/(24*time.Hour))+1)
+	for _, f := range mine {
+		known, err := page.Find(ctx, fullRuns, f.Commit, int(passLasts/(24*time.Hour))+1)
 		if err != nil {
 			return err
 		}
-		if known != "" {
+		text, err := f.news(known)
+		if err != nil {
+			return err
+		}
+		if text == "" {
 			continue
 		}
-		if err := ledger.Keep(ctx, root, fullRuns, commit, text); err != nil {
+		if err := ledger.Keep(ctx, root, fullRuns, f.Commit, text); err != nil {
 			return err
 		}
 	}
