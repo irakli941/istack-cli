@@ -49,7 +49,43 @@ func StillCounts(ctx context.Context, cfg config.Config, o Options, summary stri
 		return true, nil
 	}
 	pick, _, err := r.choose(ctx)
-	return pick != nil && strings.Contains(summary, pick.note), err
+	if pick == nil || err != nil {
+		return false, err
+	}
+	if strings.Contains(summary, pick.note) {
+		return true, nil
+	}
+	return r.ranMore(ctx, pick.tests, summary)
+}
+
+// mainBefore is how many steps of main a pass may be old.
+const mainBefore = 100
+
+// ranMore reports whether the pass is from before something of this branch got into main, and all
+// these tests ran then: less belongs to the change now, on the same files.
+func (r *run) ranMore(ctx context.Context, tests []string, summary string) (bool, error) {
+	out, err := git.Output(ctx, r.Root, "rev-list", "--first-parent", "--skip=1", "--max-count="+strconv.Itoa(mainBefore), r.Base)
+	if err != nil {
+		return false, err
+	}
+	ran := false
+	for base := range strings.Lines(out) {
+		then := *r
+		then.Base = strings.TrimSpace(base)
+		pick, _, err := then.choose(ctx)
+		if err != nil {
+			return false, err
+		}
+		if pick == nil || !strings.Contains(summary, pick.note) {
+			continue
+		}
+		// The note only counts the tests, so each place in main that fits it has to have them all.
+		if slices.ContainsFunc(tests, func(name string) bool { return !slices.Contains(pick.tests, name) }) {
+			return false, nil
+		}
+		ran = true
+	}
+	return ran, nil
 }
 
 // repair is plan, and with a "trunk:" line also what main asks for: a full run of its own spares a
